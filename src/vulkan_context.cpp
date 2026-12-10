@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -590,6 +591,20 @@ void VulkanContext::initialize() {
             "vkGetDeviceQueue returned a null compute queue."
         );
     }
+
+    VkCommandPoolCreateInfo commandPoolInfo{};
+    commandPoolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    commandPoolInfo.flags =
+        VK_COMMAND_POOL_CREATE_TRANSIENT_BIT |
+        VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    commandPoolInfo.queueFamilyIndex = info_.computeQueue.familyIndex;
+
+    checkVk(
+        vkCreateCommandPool(
+            device_, &commandPoolInfo, nullptr, &commandPool_
+        ),
+        "vkCreateCommandPool"
+    );
 }
 
 void VulkanContext::shutdown() noexcept {
@@ -599,6 +614,10 @@ void VulkanContext::shutdown() noexcept {
             std::cerr << "[ACE] vkDeviceWaitIdle during shutdown failed: "
                       << vkResultName(idleResult) << " ("
                       << static_cast<int>(idleResult) << ")\n";
+        }
+        if (commandPool_ != VK_NULL_HANDLE) {
+            vkDestroyCommandPool(device_, commandPool_, nullptr);
+            commandPool_ = VK_NULL_HANDLE;
         }
         vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE;
@@ -649,6 +668,141 @@ VkDevice VulkanContext::device() const noexcept {
 
 VkPhysicalDevice VulkanContext::physicalDevice() const noexcept {
     return physicalDevice_;
+}
+
+void VulkanContext::copyBuffer(
+    const VkBuffer source,
+    const VkBuffer destination,
+    const VkBufferCopy& region,
+    const VkPipelineStageFlags sourceStage,
+    const VkAccessFlags sourceAccess,
+    const VkPipelineStageFlags destinationStage,
+    const VkAccessFlags destinationAccess
+) {
+    if (device_ == VK_NULL_HANDLE || commandPool_ == VK_NULL_HANDLE ||
+        computeQueue_ == VK_NULL_HANDLE) {
+        throw std::logic_error("VulkanContext is not ready for command submission.");
+    }
+    if (source == VK_NULL_HANDLE || destination == VK_NULL_HANDLE) {
+        throw std::invalid_argument("Buffer copy handles must not be null.");
+    }
+    if (region.size == 0U) {
+        return;
+    }
+    if (sourceStage == 0U || destinationStage == 0U) {
+        throw std::invalid_argument("Buffer copy pipeline stages must not be zero.");
+    }
+
+    // VkCommandPool and VkQueue require external synchronization. Serialize
+    // allocation, recording, submission, waiting, and release on this context.
+    std::lock_guard<std::mutex> lock(queueMutex_);
+
+    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+
+    const auto cleanup = [&]() noexcept {
+        if (fence != VK_NULL_HANDLE) {
+            vkDestroyFence(device_, fence, nullptr);
+            fence = VK_NULL_HANDLE;
+        }
+        if (commandBuffer != VK_NULL_HANDLE) {
+            vkFreeCommandBuffers(device_, commandPool_, 1, &commandBuffer);
+            commandBuffer = VK_NULL_HANDLE;
+        }
+    };
+
+    try {
+        VkCommandBufferAllocateInfo allocateInfo{};
+        allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocateInfo.commandPool = commandPool_;
+        allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocateInfo.commandBufferCount = 1;
+
+        checkVk(
+            vkAllocateCommandBuffers(device_, &allocateInfo, &commandBuffer),
+            "vkAllocateCommandBuffers"
+        );
+
+        VkCommandBufferBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        checkVk(
+            vkBeginCommandBuffer(commandBuffer, &beginInfo),
+            "vkBeginCommandBuffer"
+        );
+
+        VkBufferMemoryBarrier sourceBarrier{};
+        sourceBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        sourceBarrier.srcAccessMask = sourceAccess;
+        sourceBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        sourceBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        sourceBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        sourceBarrier.buffer = source;
+        sourceBarrier.offset = region.srcOffset;
+        sourceBarrier.size = region.size;
+
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            sourceStage,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0,
+            0, nullptr,
+            1, &sourceBarrier,
+            0, nullptr
+        );
+
+        vkCmdCopyBuffer(commandBuffer, source, destination, 1, &region);
+
+        VkBufferMemoryBarrier destinationBarrier{};
+        destinationBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        destinationBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        destinationBarrier.dstAccessMask = destinationAccess;
+        destinationBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        destinationBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        destinationBarrier.buffer = destination;
+        destinationBarrier.offset = region.dstOffset;
+        destinationBarrier.size = region.size;
+
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            destinationStage,
+            0,
+            0, nullptr,
+            1, &destinationBarrier,
+            0, nullptr
+        );
+
+        checkVk(
+            vkEndCommandBuffer(commandBuffer),
+            "vkEndCommandBuffer"
+        );
+
+        VkFenceCreateInfo fenceInfo{};
+        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        checkVk(vkCreateFence(device_, &fenceInfo, nullptr, &fence),
+                "vkCreateFence");
+
+        VkSubmitInfo submitInfo{};
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &commandBuffer;
+
+        checkVk(vkQueueSubmit(computeQueue_, 1, &submitInfo, fence),
+                "vkQueueSubmit(buffer copy)");
+        checkVk(
+            vkWaitForFences(
+                device_, 1, &fence, VK_TRUE,
+                std::numeric_limits<std::uint64_t>::max()
+            ),
+            "vkWaitForFences(buffer copy)"
+        );
+    } catch (...) {
+        cleanup();
+        throw;
+    }
+
+    cleanup();
 }
 
 std::string vulkanVersionString(const std::uint32_t version) {
