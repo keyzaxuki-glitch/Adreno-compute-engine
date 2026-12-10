@@ -53,7 +53,7 @@ if [ -r /etc/os-release ]; then
 else
     printf '/etc/os-release unavailable\n'
 fi
-run_version 'Kernel' uname -a
+run_version 'Kernel' uname -srmo
 run_version 'Machine architecture' uname -m
 run_version 'Word size' getconf LONG_BIT
 
