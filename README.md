@@ -725,3 +725,23 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 **Current phase: P0 — Design specification.**
 
 The next engineering task is P1: create the smallest CMake project that initializes Vulkan, selects the Adreno 618 compute device, and prints a capability report. No compute-kernel optimization should begin before that diagnostic path works reliably.
+
+
+## Environment diagnostic script
+
+Before starting P1, collect the target device's actual build-toolchain, Vulkan runtime, shader compiler, ICD, queue-family, memory-property, and GPU-limit information.
+
+After cloning the repository on the Joyeuse/postmarketOS device, run:
+
+```sh
+cd Adreno-compute-engine
+sh scripts/collect-env.sh
+```
+
+The script is read-only: it does not install packages, change configuration, or make network requests. It creates a timestamped `ace-env-report-*.txt` file in the current directory. Review the report before sharing it. It intentionally avoids collecting usernames, hostnames, IP addresses, Wi-Fi credentials, or the kernel command line.
+
+To choose a report filename:
+
+```sh
+sh scripts/collect-env.sh ace-env-report.txt
+```
