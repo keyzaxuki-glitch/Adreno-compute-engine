@@ -30,30 +30,49 @@ int main() {
         const VkDeviceSize byteCount =
             static_cast<VkDeviceSize>(elementCount) * sizeof(std::uint32_t);
         const auto hostProperties = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-        const auto preferredProperties =
+        const auto preferredHostProperties =
             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
             VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
-        ace::Buffer bufferA(
-            context, byteCount, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            hostProperties, preferredProperties
+        ace::Buffer uploadA(
+            context, byteCount, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            hostProperties, preferredHostProperties
         );
-        ace::Buffer bufferB(
-            context, byteCount, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            hostProperties, preferredProperties
+        ace::Buffer uploadB(
+            context, byteCount, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            hostProperties, preferredHostProperties
         );
-        ace::Buffer bufferC(
-            context, byteCount, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            hostProperties, preferredProperties
+
+        const auto deviceUsage =
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+            VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        ace::Buffer deviceA(
+            context, byteCount, deviceUsage,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        );
+        ace::Buffer deviceB(
+            context, byteCount, deviceUsage,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        );
+        ace::Buffer deviceC(
+            context, byteCount,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        );
+
+        ace::Buffer readback(
+            context, byteCount, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            hostProperties, preferredHostProperties
         );
 
         ace::ComputePipeline pipeline(
             context, ACE_VECTOR_ADD_SPIRV_PATH, {0, 1, 2},
             static_cast<std::uint32_t>(sizeof(std::uint32_t))
         );
-        pipeline.bindStorageBuffer(0, bufferA);
-        pipeline.bindStorageBuffer(1, bufferB);
-        pipeline.bindStorageBuffer(2, bufferC);
+        pipeline.bindStorageBuffer(0, deviceA);
+        pipeline.bindStorageBuffer(1, deviceB);
+        pipeline.bindStorageBuffer(2, deviceC);
 
         const std::uint32_t groupCount =
             (elementCount + localSize - 1U) / localSize;
@@ -64,15 +83,34 @@ int main() {
                 expected[i] = inputA[i] + inputB[i];
             }
 
-            bufferA.write(inputA.data(), byteCount);
-            bufferB.write(inputB.data(), byteCount);
+            uploadA.write(inputA.data(), byteCount);
+            uploadB.write(inputB.data(), byteCount);
+
+            // Staging uploads -> device-local storage buffers.
+            uploadA.copyTo(
+                deviceA, byteCount, 0, 0,
+                VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT
+            );
+            uploadB.copyTo(
+                deviceB, byteCount, 0, 0,
+                VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT
+            );
 
             pipeline.dispatch(
                 groupCount, 1, 1, &elementCount,
                 static_cast<std::uint32_t>(sizeof(elementCount))
             );
 
-            bufferC.read(output.data(), byteCount);
+            // Device-local compute output -> host-visible staging readback.
+            deviceC.copyTo(
+                readback, byteCount, 0, 0,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT
+            );
+            readback.read(output.data(), byteCount);
+
             if (output != expected) {
                 const auto mismatch = std::mismatch(
                     output.begin(), output.end(), expected.begin()
@@ -95,8 +133,10 @@ int main() {
                   << "Local size: " << localSize << '\n'
                   << "Workgroups: " << groupCount << '\n'
                   << "Dispatch iterations: " << iterations << '\n'
-                  << "SPIR-V: " << ACE_VECTOR_ADD_SPIRV_PATH << '\n'
-                  << "Correctness: exact uint32_t match\n";
+                  << "Input/output: device-local storage buffers\n"
+                  << "Transfers: host staging -> GPU -> host staging\n"
+                  << "Correctness: exact uint32_t match\n"
+                  << "SPIR-V: " << ACE_VECTOR_ADD_SPIRV_PATH << '\n';
         return 0;
     } catch (const ace::VulkanError& error) {
         std::cerr << "Vulkan failure in " << error.operation()
