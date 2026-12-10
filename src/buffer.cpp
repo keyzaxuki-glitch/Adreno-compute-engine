@@ -2,6 +2,7 @@
 #include "ace/error.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -103,12 +104,12 @@ Buffer::Buffer(
         checkVk(vkBindBufferMemory(context.device(), buffer_, memory_, 0),
                 "vkBindBufferMemory");
     } catch (...) {
+        vkDestroyBuffer(context.device(), buffer_, nullptr);
+        buffer_ = VK_NULL_HANDLE;
         if (memory_ != VK_NULL_HANDLE) {
             vkFreeMemory(context.device(), memory_, nullptr);
             memory_ = VK_NULL_HANDLE;
         }
-        vkDestroyBuffer(context.device(), buffer_, nullptr);
-        buffer_ = VK_NULL_HANDLE;
         context_ = nullptr;
         throw;
     }
@@ -217,6 +218,10 @@ void Buffer::write(const void* source, const VkDeviceSize byteCount,
     if (source == nullptr) {
         throw std::invalid_argument("Buffer::write source must not be null.");
     }
+    if (byteCount > static_cast<VkDeviceSize>(
+                        std::numeric_limits<std::size_t>::max())) {
+        throw std::length_error("Buffer::write size exceeds host size_t.");
+    }
 
     void* mapped = nullptr;
     checkVk(vkMapMemory(context_->device(), memory_, 0, VK_WHOLE_SIZE, 0,
@@ -239,6 +244,10 @@ void Buffer::read(void* destination, const VkDeviceSize byteCount,
     if (byteCount == 0U) return;
     if (destination == nullptr) {
         throw std::invalid_argument("Buffer::read destination must not be null.");
+    }
+    if (byteCount > static_cast<VkDeviceSize>(
+                        std::numeric_limits<std::size_t>::max())) {
+        throw std::length_error("Buffer::read size exceeds host size_t.");
     }
 
     void* mapped = nullptr;
