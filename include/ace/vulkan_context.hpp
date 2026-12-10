@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <iosfwd>
+#include <mutex>
 #include <string>
 
 namespace ace {
@@ -57,6 +58,15 @@ public:
     VkDevice device() const noexcept;
     VkPhysicalDevice physicalDevice() const noexcept;
 
+    // Synchronous copy on the selected compute queue. The source access state
+    // describes prior source use; the destination state describes its next use.
+    void copyBuffer(VkBuffer source, VkBuffer destination,
+                    const VkBufferCopy& region,
+                    VkPipelineStageFlags sourceStage,
+                    VkAccessFlags sourceAccess,
+                    VkPipelineStageFlags destinationStage,
+                    VkAccessFlags destinationAccess);
+
 private:
     void initialize();
     void shutdown() noexcept;
@@ -69,6 +79,8 @@ private:
     VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue computeQueue_ = VK_NULL_HANDLE;
+    VkCommandPool commandPool_ = VK_NULL_HANDLE;
+    std::mutex queueMutex_{};
 
     DeviceInfo info_{};
     std::uint32_t loaderVersion_ = VK_API_VERSION_1_0;
