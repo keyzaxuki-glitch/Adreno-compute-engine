@@ -32,7 +32,8 @@ bool containsAdreno618(const std::string& deviceName) {
         }
     }
 
-    return normalized.find("adreno618") != std::string::npos;
+    return normalized.find("adreno618") != std::string::npos ||
+           normalized.find("adrenotm618") != std::string::npos;
 }
 
 } // namespace
