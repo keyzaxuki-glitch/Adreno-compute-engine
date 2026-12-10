@@ -685,15 +685,19 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] Repository created.
 - [x] Initial design and architecture documented.
 - [x] P1 CMake bootstrap and Vulkan device-discovery source committed.
-- [x] Build and runtime validation of Vulkan initialization/device discovery on Joyeuse.
+- [x] P1 device initialization and strict Adreno 618 selection validated on Joyeuse.
+- [x] Structured Vulkan error type with operation and `VkResult` context.
+- [x] Optional `VK_LAYER_KHRONOS_validation` and `VK_EXT_debug_utils` integration.
+- [x] Host-side CMake build workflow added.
+- [ ] P2 target build, validation-layer run, and failure/shutdown-path verification.
 - [ ] Buffer and memory subsystem.
 - [ ] Compute pipeline and first shader.
 - [ ] Profiler and benchmark harness.
 - [ ] Adreno 618 kernel optimization.
 
-**Current phase: P1 — Bootstrap implemented; target validation pending.**
+**Current phase: P2 — Runtime hardening; target verification pending.**
 
-P1 source now creates a Vulkan instance and logical device, selects a hardware physical device with a compute-capable queue, and prints the device/driver, queue, memory, and compute-limit report. P1 device initialization and discovery have been validated on Joyeuse. Re-run `ace-device-info --require-adreno-618` after pulling the GPU-name normalization fix to confirm the strict target check exits successfully. No compute-kernel optimization should begin before that diagnostic path is verified.
+P1 device initialization and strict Adreno 618 selection were confirmed on Joyeuse. P2 adds a reusable `VulkanError`, optional validation-layer enablement, an optional debug-utils messenger, and matching Adreno 618 name normalization in the device-selection score. Run the new build on Joyeuse before considering P2 complete. Validation remains opt-in because the validation layer was not present in the earlier target environment report. No compute-kernel optimization should begin before P2/P3 correctness foundations are in place.
 
 
 ## Environment diagnostic script
