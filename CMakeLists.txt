@@ -7,7 +7,8 @@ project(AdrenoComputeEngine
 )
 
 option(ACE_BUILD_DEVICE_INFO "Build the Vulkan device information utility" ON)
-option(ACE_BUILD_BUFFER_TEST "Build the host-visible buffer round-trip test" ON)
+option(ACE_BUILD_BUFFER_TEST "Build the staged GPU buffer-copy test" ON)
+option(ACE_BUILD_COMPUTE_TEST "Build the SPIR-V vector-add compute test" ON)
 
 find_package(Vulkan 1.1 REQUIRED)
 
@@ -24,6 +25,7 @@ add_library(ace_core
     src/error.cpp
     src/vulkan_context.cpp
     src/buffer.cpp
+    src/compute_pipeline.cpp
 )
 
 target_include_directories(ace_core
@@ -44,6 +46,35 @@ if(ACE_BUILD_BUFFER_TEST)
     target_link_libraries(ace-buffer-test PRIVATE ace_core ace_options)
 endif()
 
+if(ACE_BUILD_COMPUTE_TEST)
+    find_program(GLSLANG_VALIDATOR NAMES glslangValidator REQUIRED)
+
+    set(ACE_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+    set(ACE_VECTOR_ADD_SPIRV "${ACE_SHADER_OUTPUT_DIR}/vector_add.spv")
+
+    add_custom_command(
+        OUTPUT "${ACE_VECTOR_ADD_SPIRV}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${ACE_SHADER_OUTPUT_DIR}"
+        COMMAND ${GLSLANG_VALIDATOR}
+                --target-env vulkan1.1
+                -V
+                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_add.comp"
+                -o "${ACE_VECTOR_ADD_SPIRV}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_add.comp"
+        COMMENT "Compiling vector_add.comp to Vulkan 1.1 SPIR-V"
+        VERBATIM
+    )
+
+    add_custom_target(ace-shaders DEPENDS "${ACE_VECTOR_ADD_SPIRV}")
+
+    add_executable(ace-vector-add-test tests/vector_add.cpp)
+    add_dependencies(ace-vector-add-test ace-shaders)
+    target_link_libraries(ace-vector-add-test PRIVATE ace_core ace_options)
+    target_compile_definitions(ace-vector-add-test PRIVATE
+        ACE_VECTOR_ADD_SPIRV_PATH="${ACE_VECTOR_ADD_SPIRV}"
+    )
+endif()
+
 include(GNUInstallDirs)
 
 install(TARGETS ace_core
@@ -59,6 +90,12 @@ endif()
 
 if(ACE_BUILD_BUFFER_TEST)
     install(TARGETS ace-buffer-test RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
+if(ACE_BUILD_COMPUTE_TEST)
+    install(TARGETS ace-vector-add-test RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(FILES "${ACE_VECTOR_ADD_SPIRV}"
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/ace/shaders)
 endif()
 
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
