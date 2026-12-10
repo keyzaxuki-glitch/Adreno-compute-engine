@@ -98,6 +98,15 @@ if(ACE_BUILD_COMPUTE_TEST)
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
         ACE_MATMUL_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_naive.spv"
     )
+
+    add_executable(ace-kernel-bench benchmarks/kernel_bench.cpp)
+    add_dependencies(ace-kernel-bench ace-shaders)
+    target_link_libraries(ace-kernel-bench PRIVATE ace_core ace_options)
+    target_compile_definitions(ace-kernel-bench PRIVATE
+        ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
+        ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
+        ACE_MATMUL_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_naive.spv"
+    )
 endif()
 
 include(GNUInstallDirs)
@@ -119,6 +128,7 @@ endif()
 
 if(ACE_BUILD_COMPUTE_TEST)
     install(TARGETS ace-vector-add-test ace-vector-add-bench ace-kernel-test
+                    ace-kernel-bench
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES ${ACE_SHADER_OUTPUTS}
             DESTINATION ${CMAKE_INSTALL_DATADIR}/ace/shaders)

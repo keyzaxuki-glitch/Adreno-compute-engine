@@ -1,0 +1,453 @@
+#include "ace/buffer.hpp"
+#include "ace/compute_pipeline.hpp"
+#include "ace/error.hpp"
+#include "ace/profiler.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <exception>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#ifndef ACE_COPY_SPIRV_PATH
+#error ACE_COPY_SPIRV_PATH must be defined by CMake.
+#endif
+#ifndef ACE_REDUCTION_SPIRV_PATH
+#error ACE_REDUCTION_SPIRV_PATH must be defined by CMake.
+#endif
+#ifndef ACE_MATMUL_SPIRV_PATH
+#error ACE_MATMUL_SPIRV_PATH must be defined by CMake.
+#endif
+
+namespace {
+using Clock = std::chrono::steady_clock;
+
+struct Config {
+    std::string kernel;
+    std::uint32_t elements = 1U << 20U;
+    std::uint32_t rows = 128U;
+    std::uint32_t inner = 128U;
+    std::uint32_t columns = 128U;
+    std::uint32_t warmup = 3U;
+    std::uint32_t iterations = 12U;
+};
+
+struct Samples {
+    std::vector<double> upload;
+    std::vector<double> gpu;
+    std::vector<double> cpu;
+    std::vector<double> readback;
+    std::vector<double> endToEnd;
+};
+
+struct MatmulDimensions {
+    std::uint32_t rows;
+    std::uint32_t columns;
+    std::uint32_t inner;
+};
+
+double elapsedUs(Clock::time_point a, Clock::time_point b) {
+    return std::chrono::duration<double, std::micro>(b - a).count();
+}
+
+std::uint32_t parseU32(const char* raw, const std::string& option) {
+    const std::string text(raw);
+    std::size_t consumed = 0;
+    unsigned long long value = 0;
+    try {
+        value = std::stoull(text, &consumed, 10);
+    } catch (const std::exception&) {
+        throw std::invalid_argument("Invalid value for " + option + ": " + text);
+    }
+    if (consumed != text.size() ||
+        value > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::invalid_argument("Value out of range for " + option + ": " + text);
+    }
+    return static_cast<std::uint32_t>(value);
+}
+
+Config parseArgs(int argc, char** argv) {
+    if (argc < 2) {
+        throw std::invalid_argument("Usage: ace-kernel-bench <copy|reduction|matmul> [options]");
+    }
+    Config c;
+    c.kernel = argv[1];
+    if (c.kernel != "copy" && c.kernel != "reduction" && c.kernel != "matmul") {
+        throw std::invalid_argument("Kernel must be copy, reduction, or matmul");
+    }
+    for (int i = 2; i < argc; ++i) {
+        const std::string option(argv[i]);
+        if (++i >= argc) throw std::invalid_argument("Missing value for " + option);
+        const std::uint32_t value = parseU32(argv[i], option);
+        if (option == "--elements") c.elements = value;
+        else if (option == "--rows") c.rows = value;
+        else if (option == "--inner") c.inner = value;
+        else if (option == "--columns") c.columns = value;
+        else if (option == "--warmup") c.warmup = value;
+        else if (option == "--iterations") c.iterations = value;
+        else throw std::invalid_argument("Unknown option: " + option);
+    }
+    if (c.iterations == 0U) throw std::invalid_argument("--iterations must be greater than zero");
+    if (c.kernel != "matmul" && c.elements == 0U) {
+        throw std::invalid_argument("--elements must be greater than zero");
+    }
+    if (c.kernel == "matmul" &&
+        (c.rows == 0U || c.inner == 0U || c.columns == 0U)) {
+        throw std::invalid_argument("Matrix dimensions must be greater than zero");
+    }
+    return c;
+}
+
+std::size_t checkedProduct(std::size_t a, std::size_t b, const char* label) {
+    if (b != 0U && a > std::numeric_limits<std::size_t>::max() / b) {
+        throw std::overflow_error(std::string(label) + " size overflows size_t");
+    }
+    return a * b;
+}
+
+VkDeviceSize bytesFor(std::size_t count, std::size_t elementSize, const char* label) {
+    const std::size_t bytes = checkedProduct(count, elementSize, label);
+    if (bytes > std::numeric_limits<VkDeviceSize>::max()) {
+        throw std::overflow_error(std::string(label) + " exceeds VkDeviceSize");
+    }
+    return static_cast<VkDeviceSize>(bytes);
+}
+
+std::uint32_t groupsFor(std::uint32_t count, std::uint32_t local) {
+    return count / local + (count % local == 0U ? 0U : 1U);
+}
+
+VkMemoryPropertyFlags hostRequired() {
+    return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+}
+VkMemoryPropertyFlags hostPreferred() {
+    return VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+}
+VkBufferUsageFlags deviceInputUsage() {
+    return VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+}
+VkBufferUsageFlags deviceOutputUsage() {
+    return VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+}
+
+void upload(ace::Buffer& staging, ace::Buffer& device,
+            const void* data, VkDeviceSize bytes) {
+    staging.write(data, bytes);
+    staging.copyTo(
+        device, bytes, 0, 0,
+        VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_WRITE_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT
+    );
+}
+
+void readback(ace::Buffer& device, ace::Buffer& staging,
+              void* data, VkDeviceSize bytes) {
+    device.copyTo(
+        staging, bytes, 0, 0,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT
+    );
+    staging.read(data, bytes);
+}
+
+template <typename UploadFn, typename DispatchFn, typename ReadFn, typename ValidateFn>
+Samples benchmark(ace::GpuProfiler& profiler, const Config& config,
+                  UploadFn uploadFn, DispatchFn dispatchFn,
+                  ReadFn readFn, ValidateFn validateFn) {
+    Samples s;
+    const auto runOne = [&](bool collect) {
+        const auto totalStart = Clock::now();
+        const auto uploadStart = Clock::now();
+        uploadFn();
+        const auto uploadEnd = Clock::now();
+        const ace::ProfileResult profile = profiler.measure(dispatchFn);
+        const auto readStart = Clock::now();
+        readFn();
+        const auto readEnd = Clock::now();
+        const auto totalEnd = Clock::now();
+
+        // CPU validation is deliberately excluded from all reported timing scopes.
+        validateFn();
+        if (collect) {
+            s.upload.push_back(elapsedUs(uploadStart, uploadEnd));
+            s.cpu.push_back(profile.cpuSubmitAndWaitNanoseconds / 1000.0);
+            s.readback.push_back(elapsedUs(readStart, readEnd));
+            s.endToEnd.push_back(elapsedUs(totalStart, totalEnd));
+            if (profile.gpuTimestampsAvailable) {
+                s.gpu.push_back(profile.gpuNanoseconds / 1000.0);
+            }
+        }
+    };
+    for (std::uint32_t i = 0; i < config.warmup; ++i) runOne(false);
+    for (std::uint32_t i = 0; i < config.iterations; ++i) runOne(true);
+    return s;
+}
+
+double median(std::vector<double> values) {
+    if (values.empty()) return 0.0;
+    std::sort(values.begin(), values.end());
+    const std::size_t m = values.size() / 2U;
+    return values.size() % 2U == 0U
+        ? (values[m - 1U] + values[m]) * 0.5 : values[m];
+}
+
+void printStats(const char* label, std::vector<double> values) {
+    if (values.empty()) {
+        std::cout << label << ": unavailable\n";
+        return;
+    }
+    const double avg = std::accumulate(values.begin(), values.end(), 0.0) /
+                       static_cast<double>(values.size());
+    std::sort(values.begin(), values.end());
+    const std::size_t m = values.size() / 2U;
+    const double med = values.size() % 2U == 0U
+        ? (values[m - 1U] + values[m]) * 0.5 : values[m];
+    std::cout << label << " [us] avg=" << avg << " median=" << med
+              << " min=" << values.front() << " max=" << values.back() << '\n';
+}
+
+void printHeader(const std::string& kernel, const ace::VulkanContext& context,
+                 const ace::GpuProfiler& profiler, const Config& c) {
+    std::cout << "ACE P8 kernel benchmark: " << kernel << '\n'
+              << "Device: " << context.deviceInfo().properties.deviceName << '\n'
+              << "Driver: " << context.deviceInfo().driverName << ' '
+              << context.deviceInfo().driverInfo << '\n'
+              << "Warm-up iterations: " << c.warmup << '\n'
+              << "Measured iterations: " << c.iterations << '\n'
+              << "GPU timestamps: "
+              << (profiler.gpuTimestampsAvailable() ? "available" : "unavailable") << '\n'
+              << "Timestamp valid bits: "
+              << context.deviceInfo().computeQueue.timestampValidBits << '\n'
+              << "Timestamp period [ns]: "
+              << context.deviceInfo().properties.limits.timestampPeriod << '\n'
+              << "GPU scope: barriers + bind + dispatch\n"
+              << "CPU submit scope: record + submit + fence wait + query retrieval\n"
+              << "End-to-end scope: upload + GPU + readback (excludes CPU validation)\n";
+}
+
+void printSamples(const Samples& s) {
+    std::cout << std::fixed << std::setprecision(2);
+    printStats("Upload", s.upload);
+    printStats("GPU command interval", s.gpu);
+    printStats("CPU submit + wait", s.cpu);
+    printStats("Readback", s.readback);
+    printStats("End-to-end", s.endToEnd);
+}
+
+void printRate(const char* label, double bytes, const Samples& s) {
+    const double us = median(s.gpu);
+    if (us <= 0.0) return;
+    const double gib = bytes / (us * 1.0e-6) / (1024.0 * 1024.0 * 1024.0);
+    std::cout << label << " [GiB/s] (median GPU interval): "
+              << std::fixed << std::setprecision(3) << gib << '\n';
+}
+
+void runCopy(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Config& c) {
+    constexpr std::uint32_t local = 64U;
+    const std::uint32_t count = c.elements;
+    const std::uint32_t groups = groupsFor(count, local);
+    const VkDeviceSize bytes = bytesFor(count, sizeof(std::uint32_t), "copy");
+    std::vector<std::uint32_t> input(count), output(count, 0U);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        input[i] = (i * 747796405U + 2891336453U) ^ (i >> 3U);
+    }
+
+    ace::Buffer uploadBuffer(context, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                             hostRequired(), hostPreferred());
+    ace::Buffer inputBuffer(context, bytes, deviceInputUsage(),
+                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    ace::Buffer outputBuffer(context, bytes, deviceOutputUsage(),
+                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    ace::Buffer readBuffer(context, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           hostRequired(), hostPreferred());
+    ace::ComputePipeline pipeline(context, ACE_COPY_SPIRV_PATH, {0, 1}, sizeof(count));
+    pipeline.bindStorageBuffer(0, inputBuffer);
+    pipeline.bindStorageBuffer(1, outputBuffer);
+
+    const Samples s = benchmark(
+        profiler, c,
+        [&] { upload(uploadBuffer, inputBuffer, input.data(), bytes); },
+        [&](VkCommandBuffer cmd) {
+            pipeline.recordDispatch(cmd, groups, 1, 1, &count, sizeof(count));
+        },
+        [&] { readback(outputBuffer, readBuffer, output.data(), bytes); },
+        [&] {
+            if (output != input) {
+                const auto mismatch = std::mismatch(input.begin(), input.end(), output.begin());
+                throw std::runtime_error(
+                    "Copy mismatch at index " +
+                    std::to_string(std::distance(input.begin(), mismatch.first))
+                );
+            }
+        }
+    );
+    std::cout << "Elements: " << count << "\nBytes per buffer: " << bytes
+              << "\nLocal size: " << local << "\nWorkgroups: " << groups
+              << "\nCorrectness: exact uint32 match every iteration\n";
+    printSamples(s);
+    printRate("Effective copy throughput", 2.0 * static_cast<double>(bytes), s);
+}
+
+void runReduction(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Config& c) {
+    constexpr std::uint32_t local = 64U;
+    const std::uint32_t count = c.elements;
+    const std::uint32_t groups = groupsFor(count, local);
+    const VkDeviceSize inputBytes = bytesFor(count, sizeof(std::uint32_t), "reduction input");
+    const VkDeviceSize partialBytes = bytesFor(groups, sizeof(std::uint32_t), "partial sums");
+    std::vector<std::uint32_t> input(count), partials(groups, 0U);
+    for (std::uint32_t i = 0; i < count; ++i) input[i] = (i * 13U + 7U) % 101U;
+    const std::uint64_t expected =
+        std::accumulate(input.begin(), input.end(), std::uint64_t{0});
+
+    ace::Buffer uploadBuffer(context, inputBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                             hostRequired(), hostPreferred());
+    ace::Buffer inputBuffer(context, inputBytes, deviceInputUsage(),
+                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    ace::Buffer partialBuffer(context, partialBytes, deviceOutputUsage(),
+                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    ace::Buffer readBuffer(context, partialBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           hostRequired(), hostPreferred());
+    ace::ComputePipeline pipeline(context, ACE_REDUCTION_SPIRV_PATH, {0, 1}, sizeof(count));
+    pipeline.bindStorageBuffer(0, inputBuffer);
+    pipeline.bindStorageBuffer(1, partialBuffer);
+
+    const Samples s = benchmark(
+        profiler, c,
+        [&] { upload(uploadBuffer, inputBuffer, input.data(), inputBytes); },
+        [&](VkCommandBuffer cmd) {
+            pipeline.recordDispatch(cmd, groups, 1, 1, &count, sizeof(count));
+        },
+        [&] { readback(partialBuffer, readBuffer, partials.data(), partialBytes); },
+        [&] {
+            const std::uint64_t actual =
+                std::accumulate(partials.begin(), partials.end(), std::uint64_t{0});
+            if (actual != expected) {
+                throw std::runtime_error("Reduction total mismatch: got " +
+                    std::to_string(actual) + ", expected " + std::to_string(expected));
+            }
+        }
+    );
+    std::cout << "Input elements: " << count << "\nInput bytes: " << inputBytes
+              << "\nPartial sums: " << groups << "\nLocal size: " << local
+              << "\nWorkgroups: " << groups
+              << "\nCorrectness: exact uint64 CPU total every iteration\n";
+    printSamples(s);
+    printRate("Reduction input throughput", static_cast<double>(inputBytes), s);
+}
+
+void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Config& c) {
+    constexpr std::uint32_t local = 8U;
+    const std::uint32_t m = c.rows, k = c.inner, n = c.columns;
+    const std::size_t countA = checkedProduct(m, k, "matrix A");
+    const std::size_t countB = checkedProduct(k, n, "matrix B");
+    const std::size_t countC = checkedProduct(m, n, "matrix C");
+    const VkDeviceSize bytesA = bytesFor(countA, sizeof(float), "matrix A");
+    const VkDeviceSize bytesB = bytesFor(countB, sizeof(float), "matrix B");
+    const VkDeviceSize bytesC = bytesFor(countC, sizeof(float), "matrix C");
+    std::vector<float> a(countA), b(countB), output(countC, 0.0F), expected(countC, 0.0F);
+
+    for (std::size_t i = 0; i < countA; ++i) {
+        a[i] = static_cast<float>(static_cast<int>(i % 17U) - 8) * 0.125F;
+    }
+    for (std::size_t i = 0; i < countB; ++i) {
+        b[i] = static_cast<float>(static_cast<int>(i % 13U) - 6) * 0.2F;
+    }
+    for (std::uint32_t row = 0; row < m; ++row) {
+        for (std::uint32_t col = 0; col < n; ++col) {
+            float sum = 0.0F;
+            for (std::uint32_t q = 0; q < k; ++q) {
+                sum += a[static_cast<std::size_t>(row) * k + q] *
+                       b[static_cast<std::size_t>(q) * n + col];
+            }
+            expected[static_cast<std::size_t>(row) * n + col] = sum;
+        }
+    }
+
+    ace::Buffer uploadA(context, bytesA, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        hostRequired(), hostPreferred());
+    ace::Buffer uploadB(context, bytesB, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        hostRequired(), hostPreferred());
+    ace::Buffer deviceA(context, bytesA, deviceInputUsage(),
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    ace::Buffer deviceB(context, bytesB, deviceInputUsage(),
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    ace::Buffer deviceC(context, bytesC, deviceOutputUsage(),
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    ace::Buffer readBuffer(context, bytesC, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           hostRequired(), hostPreferred());
+    ace::ComputePipeline pipeline(context, ACE_MATMUL_SPIRV_PATH, {0, 1, 2},
+                                  sizeof(MatmulDimensions));
+    pipeline.bindStorageBuffer(0, deviceA);
+    pipeline.bindStorageBuffer(1, deviceB);
+    pipeline.bindStorageBuffer(2, deviceC);
+    const MatmulDimensions dims{m, n, k};
+    const std::uint32_t gx = groupsFor(n, local), gy = groupsFor(m, local);
+
+    const Samples s = benchmark(
+        profiler, c,
+        [&] {
+            upload(uploadA, deviceA, a.data(), bytesA);
+            upload(uploadB, deviceB, b.data(), bytesB);
+        },
+        [&](VkCommandBuffer cmd) {
+            pipeline.recordDispatch(cmd, gx, gy, 1, &dims, sizeof(dims));
+        },
+        [&] { readback(deviceC, readBuffer, output.data(), bytesC); },
+        [&] {
+            constexpr float absTol = 1.0e-4F, relTol = 1.0e-4F;
+            for (std::size_t i = 0; i < countC; ++i) {
+                const float diff = std::fabs(output[i] - expected[i]);
+                const float tol = absTol + relTol * std::fabs(expected[i]);
+                if (diff > tol) {
+                    throw std::runtime_error("Matmul mismatch at output index " +
+                                             std::to_string(i));
+                }
+            }
+        }
+    );
+
+    const double operations = 2.0 * static_cast<double>(m) *
+                              static_cast<double>(n) * static_cast<double>(k);
+    std::cout << "Dimensions: " << m << 'x' << k << " * " << k << 'x' << n
+              << "\nBytes A/B/C: " << bytesA << " / " << bytesB << " / " << bytesC
+              << "\nLocal size: " << local << 'x' << local
+              << "\nWorkgroups: " << gx << 'x' << gy
+              << "\nCorrectness: FP32 CPU reference, abs/rel tolerance 1e-4 every iteration\n";
+    printSamples(s);
+    const double gpuUs = median(s.gpu);
+    if (gpuUs > 0.0) {
+        std::cout << "Effective throughput [GFLOP/s] (median GPU interval): "
+                  << std::fixed << std::setprecision(3)
+                  << operations / (gpuUs * 1000.0) << '\n';
+    }
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        const Config config = parseArgs(argc, argv);
+        ace::VulkanContext context;
+        ace::GpuProfiler profiler(context);
+        printHeader(config.kernel, context, profiler, config);
+        if (config.kernel == "copy") runCopy(context, profiler, config);
+        else if (config.kernel == "reduction") runReduction(context, profiler, config);
+        else runMatmul(context, profiler, config);
+        return 0;
+    } catch (const ace::VulkanError& error) {
+        std::cerr << "Vulkan failure in " << error.operation()
+                  << ": " << error.what() << '\n';
+    } catch (const std::exception& error) {
+        std::cerr << "Kernel benchmark failed: " << error.what() << '\n'
+                  << "Usage: ace-kernel-bench <copy|reduction|matmul> [options]\n"
+                  << "  --elements N --rows N --inner N --columns N\n"
+                  << "  --warmup N --iterations N\n";
+    }
+    return 1;
+}
