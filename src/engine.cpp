@@ -178,6 +178,10 @@ DeviceSummary Engine::deviceSummary() const {
         info.properties.limits.maxStorageBufferRange;
     summary.gpuTimestampsAvailable =
         info.computeQueue.timestampValidBits > 0U;
+    const auto& diagnostics = state_->context.diagnostics();
+    summary.validationLayerAvailable = diagnostics.validationLayerAvailable;
+    summary.validationEnabled = diagnostics.validationEnabled;
+    summary.debugUtilsEnabled = diagnostics.debugUtilsEnabled;
     return summary;
 }
 

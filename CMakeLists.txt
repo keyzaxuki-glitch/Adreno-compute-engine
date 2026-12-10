@@ -38,9 +38,11 @@ find_package(Vulkan 1.1 REQUIRED)
 
 function(ace_apply_build_settings target)
     target_compile_features(${target} PRIVATE cxx_std_17)
-    target_compile_definitions(${target} PRIVATE
-        ACE_DEVELOPMENT_MODE=$<BOOL:${ACE_DEVELOPMENT_MODE}>
-    )
+    if(NOT "${target}" STREQUAL "ace_core")
+        target_compile_definitions(${target} PRIVATE
+            ACE_DEVELOPMENT_MODE=$<BOOL:${ACE_DEVELOPMENT_MODE}>
+        )
+    endif()
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
     else()
@@ -63,6 +65,9 @@ add_library(ace_core
 add_library(ACE::Core ALIAS ace_core)
 set_target_properties(ace_core PROPERTIES EXPORT_NAME Core)
 target_compile_features(ace_core PUBLIC cxx_std_17)
+target_compile_definitions(ace_core PUBLIC
+    ACE_DEVELOPMENT_MODE=$<BOOL:${ACE_DEVELOPMENT_MODE}>
+)
 ace_apply_build_settings(ace_core)
 
 target_include_directories(ace_core

@@ -41,6 +41,9 @@ struct DeviceSummary {
     std::uint32_t maxComputeSharedMemoryBytes = 0;
     std::uint64_t maxStorageBufferBytes = 0;
     bool gpuTimestampsAvailable = false;
+    bool validationLayerAvailable = false;
+    bool validationEnabled = false;
+    bool debugUtilsEnabled = false;
 };
 
 class StorageBuffer final {

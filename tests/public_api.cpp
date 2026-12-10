@@ -116,7 +116,13 @@ void testPublicApi() {
         }
     }
     std::cout << "[PASS] public API upload/dispatch/download correctness\n";
-    std::cout << "Device: " << device.name << '\n';
+    std::cout << "Device: " << device.name << '\n'
+              << "Validation layer available: "
+              << (device.validationLayerAvailable ? "yes" : "no") << '\n'
+              << "Validation enabled: "
+              << (device.validationEnabled ? "yes" : "no") << '\n'
+              << "Debug utils enabled: "
+              << (device.debugUtilsEnabled ? "yes" : "no") << '\n';
 }
 
 void testResourceLifetime() {

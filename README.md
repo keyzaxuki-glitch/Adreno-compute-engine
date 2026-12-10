@@ -864,6 +864,6 @@ An independent consumer project is provided in `examples/consumer`. CI installs 
 
 ## Development and production mode
 
-- Development: `CMAKE_BUILD_TYPE=Debug`, `ACE_DEVELOPMENT_MODE=ON`, optional Vulkan validation/debug-utils, and SPIR-V validation.
+- Development: `CMAKE_BUILD_TYPE=Debug`, `ACE_DEVELOPMENT_MODE=ON` propagated to installed consumers, Vulkan validation requested when available, debug-utils when available, and SPIR-V validation.
 - Production: `CMAKE_BUILD_TYPE=Release`, `ACE_DEVELOPMENT_MODE=OFF`, no GPU test registration or development-only shader validation.
 - Physical-device tests run only through the Development preset on a real Vulkan compute device. CI compile/package checks are not treated as Adreno runtime validation.
