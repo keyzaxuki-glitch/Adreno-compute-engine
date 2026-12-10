@@ -43,7 +43,7 @@ Buffer::Buffer(
     const VkMemoryPropertyFlags requiredProperties,
     const VkMemoryPropertyFlags preferredProperties
 )
-    : context_(&context), size_(size) {
+    : context_(&context), size_(size), usage_(usage) {
     if (size == 0U) {
         throw std::invalid_argument("Buffer size must be greater than zero.");
     }
@@ -82,6 +82,11 @@ Buffer::Buffer(
             if ((requirements.memoryTypeBits & (1U << index)) == 0U) continue;
             const auto flags = memory.memoryTypes[index].propertyFlags;
             if ((flags & requiredProperties) != requiredProperties) continue;
+
+            const VkMemoryPropertyFlags discouraged =
+                VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT |
+                VK_MEMORY_PROPERTY_PROTECTED_BIT;
+            if ((flags & discouraged & ~requiredProperties) != 0U) continue;
 
             const auto score = bitCount(flags & preferredProperties);
             if (selectedType == UINT32_MAX || score > selectedScore) {
@@ -143,6 +148,7 @@ void Buffer::moveFrom(Buffer&& other) noexcept {
     memory_ = other.memory_;
     size_ = other.size_;
     allocationSize_ = other.allocationSize_;
+    usage_ = other.usage_;
     memoryTypeIndex_ = other.memoryTypeIndex_;
     memoryProperties_ = other.memoryProperties_;
 
@@ -151,6 +157,7 @@ void Buffer::moveFrom(Buffer&& other) noexcept {
     other.memory_ = VK_NULL_HANDLE;
     other.size_ = 0;
     other.allocationSize_ = 0;
+    other.usage_ = 0;
     other.memoryTypeIndex_ = UINT32_MAX;
     other.memoryProperties_ = 0;
 }
@@ -167,16 +174,27 @@ void Buffer::release() noexcept {
     context_ = nullptr;
     buffer_ = VK_NULL_HANDLE;
     memory_ = VK_NULL_HANDLE;
+    size_ = 0;
+    allocationSize_ = 0;
+    usage_ = 0;
+    memoryTypeIndex_ = UINT32_MAX;
+    memoryProperties_ = 0;
 }
 
-void Buffer::validateRange(const VkDeviceSize offset,
-                           const VkDeviceSize byteCount) const {
-    if (context_ == nullptr || memory_ == VK_NULL_HANDLE) {
+void Buffer::validateTransferRange(const VkDeviceSize offset,
+                                   const VkDeviceSize byteCount) const {
+    if (context_ == nullptr || buffer_ == VK_NULL_HANDLE ||
+        memory_ == VK_NULL_HANDLE) {
         throw std::logic_error("Operation on an empty or moved-from Buffer.");
     }
     if (offset > size_ || byteCount > size_ - offset) {
         throw std::out_of_range("Buffer access exceeds the logical buffer size.");
     }
+}
+
+void Buffer::validateRange(const VkDeviceSize offset,
+                           const VkDeviceSize byteCount) const {
+    validateTransferRange(offset, byteCount);
     if (byteCount == 0U) return;
     if ((memoryProperties_ & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0U) {
         throw std::logic_error("Buffer memory is not host-visible.");
@@ -270,6 +288,56 @@ void Buffer::read(void* destination, const VkDeviceSize byteCount,
         throw;
     }
     vkUnmapMemory(context_->device(), memory_);
+}
+
+void Buffer::copyTo(
+    Buffer& destination,
+    const VkDeviceSize byteCount,
+    const VkDeviceSize sourceOffset,
+    const VkDeviceSize destinationOffset,
+    const VkPipelineStageFlags sourceStage,
+    const VkAccessFlags sourceAccess,
+    const VkPipelineStageFlags destinationStage,
+    const VkAccessFlags destinationAccess
+) const {
+    validateTransferRange(sourceOffset, byteCount);
+    destination.validateTransferRange(destinationOffset, byteCount);
+
+    if (context_ != destination.context_) {
+        throw std::invalid_argument(
+            "Buffer copies require both buffers to belong to the same VulkanContext."
+        );
+    }
+    if ((usage_ & VK_BUFFER_USAGE_TRANSFER_SRC_BIT) == 0U) {
+        throw std::logic_error("Source buffer lacks VK_BUFFER_USAGE_TRANSFER_SRC_BIT.");
+    }
+    if ((destination.usage_ & VK_BUFFER_USAGE_TRANSFER_DST_BIT) == 0U) {
+        throw std::logic_error("Destination buffer lacks VK_BUFFER_USAGE_TRANSFER_DST_BIT.");
+    }
+    if (byteCount == 0U) {
+        return;
+    }
+
+    if (buffer_ == destination.buffer_) {
+        const VkDeviceSize sourceEnd = sourceOffset + byteCount;
+        const VkDeviceSize destinationEnd = destinationOffset + byteCount;
+        if (sourceOffset < destinationEnd && destinationOffset < sourceEnd) {
+            throw std::invalid_argument(
+                "Overlapping regions in the same buffer cannot be copied."
+            );
+        }
+    }
+
+    VkBufferCopy region{};
+    region.srcOffset = sourceOffset;
+    region.dstOffset = destinationOffset;
+    region.size = byteCount;
+
+    context_->copyBuffer(
+        buffer_, destination.buffer_, region,
+        sourceStage, sourceAccess,
+        destinationStage, destinationAccess
+    );
 }
 
 VkBuffer Buffer::handle() const noexcept { return buffer_; }
