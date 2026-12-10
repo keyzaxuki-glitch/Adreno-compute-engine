@@ -8,6 +8,20 @@
 
 namespace ace {
 
+struct VulkanContextOptions {
+    // Validation is opt-in because the layer is not installed on every target.
+    bool enableValidation = false;
+    bool requireValidation = false;
+    bool enableDebugUtils = true;
+};
+
+struct RuntimeDiagnostics {
+    bool validationLayerAvailable = false;
+    bool validationEnabled = false;
+    bool debugUtilsAvailable = false;
+    bool debugUtilsEnabled = false;
+};
+
 struct ComputeQueueInfo {
     std::uint32_t familyIndex = 0;
     std::uint32_t queueCount = 0;
@@ -28,7 +42,7 @@ struct DeviceInfo {
 
 class VulkanContext {
 public:
-    VulkanContext();
+    explicit VulkanContext(const VulkanContextOptions& options = {});
     ~VulkanContext();
 
     VulkanContext(const VulkanContext&) = delete;
@@ -37,6 +51,7 @@ public:
     VulkanContext& operator=(VulkanContext&&) = delete;
 
     const DeviceInfo& deviceInfo() const noexcept;
+    const RuntimeDiagnostics& diagnostics() const noexcept;
     std::uint32_t loaderVersion() const noexcept;
     std::uint32_t instanceApiVersion() const noexcept;
 
@@ -44,7 +59,11 @@ private:
     void initialize();
     void shutdown() noexcept;
 
+    VulkanContextOptions options_{};
+    RuntimeDiagnostics diagnostics_{};
+
     VkInstance instance_ = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT debugMessenger_ = VK_NULL_HANDLE;
     VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue computeQueue_ = VK_NULL_HANDLE;
