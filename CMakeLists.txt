@@ -8,18 +8,49 @@ project(AdrenoComputeEngine
 
 option(ACE_BUILD_DEVICE_INFO "Build the Vulkan device information utility" ON)
 option(ACE_BUILD_BUFFER_TEST "Build the staged GPU buffer-copy test" ON)
-option(ACE_BUILD_COMPUTE_TEST "Build vector-add, P7 kernel tests, and benchmarks" ON)
+option(ACE_BUILD_COMPUTE_TEST "Build compute tests and benchmarks" ON)
+option(ACE_BUILD_EXAMPLES "Build the public API example" ON)
+option(ACE_DEVELOPMENT_MODE "Enable Development-mode diagnostics and assertions" OFF)
+option(ACE_VALIDATE_SPIRV "Validate generated SPIR-V with spirv-val" ${ACE_DEVELOPMENT_MODE})
+option(ACE_ENABLE_GPU_TESTS "Register tests that require a physical Vulkan compute device" OFF)
+
+if(ACE_DEVELOPMENT_MODE AND CMAKE_BUILD_TYPE AND
+   NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    message(FATAL_ERROR
+        "ACE_DEVELOPMENT_MODE requires CMAKE_BUILD_TYPE=Debug. "
+        "Use the development CMake preset or choose Production mode."
+    )
+endif()
+
+if(ACE_VALIDATE_SPIRV)
+    find_program(SPIRV_VAL NAMES spirv-val REQUIRED)
+endif()
+
+if(ACE_ENABLE_GPU_TESTS AND
+   (NOT ACE_BUILD_DEVICE_INFO OR NOT ACE_BUILD_BUFFER_TEST OR
+    NOT ACE_BUILD_COMPUTE_TEST OR NOT ACE_BUILD_EXAMPLES))
+    message(FATAL_ERROR
+        "ACE_ENABLE_GPU_TESTS requires device info, buffer tests, compute tests, and examples."
+    )
+endif()
 
 find_package(Vulkan 1.1 REQUIRED)
 
-add_library(ace_options INTERFACE)
-target_compile_features(ace_options INTERFACE cxx_std_17)
-
-if(MSVC)
-    target_compile_options(ace_options INTERFACE /W4 /permissive-)
-else()
-    target_compile_options(ace_options INTERFACE -Wall -Wextra -Wpedantic)
-endif()
+function(ace_apply_build_settings target)
+    target_compile_features(${target} PRIVATE cxx_std_17)
+    target_compile_definitions(${target} PRIVATE
+        ACE_DEVELOPMENT_MODE=$<BOOL:${ACE_DEVELOPMENT_MODE}>
+    )
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if(ACE_DEVELOPMENT_MODE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_definitions(${target} PRIVATE _GLIBCXX_ASSERTIONS=1)
+        target_compile_options(${target} PRIVATE -fno-omit-frame-pointer)
+    endif()
+endfunction()
 
 add_library(ace_core
     src/error.cpp
@@ -27,45 +58,65 @@ add_library(ace_core
     src/buffer.cpp
     src/compute_pipeline.cpp
     src/profiler.cpp
+    src/engine.cpp
 )
+add_library(ACE::Core ALIAS ace_core)
+set_target_properties(ace_core PROPERTIES EXPORT_NAME Core)
+target_compile_features(ace_core PUBLIC cxx_std_17)
+ace_apply_build_settings(ace_core)
 
 target_include_directories(ace_core
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
 )
-
-target_link_libraries(ace_core PUBLIC Vulkan::Vulkan ace_options)
+target_link_libraries(ace_core PUBLIC Vulkan::Vulkan)
 
 if(ACE_BUILD_DEVICE_INFO)
     add_executable(ace-device-info src/main.cpp)
-    target_link_libraries(ace-device-info PRIVATE ace_core ace_options)
+    target_link_libraries(ace-device-info PRIVATE ace_core)
+    ace_apply_build_settings(ace-device-info)
 endif()
 
 if(ACE_BUILD_BUFFER_TEST)
     add_executable(ace-buffer-test tests/buffer_roundtrip.cpp)
-    target_link_libraries(ace-buffer-test PRIVATE ace_core ace_options)
+    target_link_libraries(ace-buffer-test PRIVATE ace_core)
+    ace_apply_build_settings(ace-buffer-test)
 endif()
 
 if(ACE_BUILD_COMPUTE_TEST)
     find_program(GLSLANG_VALIDATOR NAMES glslangValidator REQUIRED)
-
     set(ACE_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 
     function(ace_compile_shader shader_name)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader_name}.comp")
         set(output "${ACE_SHADER_OUTPUT_DIR}/${shader_name}.spv")
-        add_custom_command(
-            OUTPUT "${output}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${ACE_SHADER_OUTPUT_DIR}"
-            COMMAND ${GLSLANG_VALIDATOR}
-                    --target-env vulkan1.1
-                    -V "${source}"
-                    -o "${output}"
-            DEPENDS "${source}"
-            COMMENT "Compiling ${shader_name}.comp to Vulkan 1.1 SPIR-V"
-            VERBATIM
-        )
+        if(ACE_VALIDATE_SPIRV)
+            add_custom_command(
+                OUTPUT "${output}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${ACE_SHADER_OUTPUT_DIR}"
+                COMMAND ${GLSLANG_VALIDATOR}
+                        --target-env vulkan1.1
+                        -V "${source}"
+                        -o "${output}"
+                COMMAND ${SPIRV_VAL} --target-env vulkan1.1 "${output}"
+                DEPENDS "${source}"
+                COMMENT "Compiling and validating ${shader_name}.comp"
+                VERBATIM
+            )
+        else()
+            add_custom_command(
+                OUTPUT "${output}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${ACE_SHADER_OUTPUT_DIR}"
+                COMMAND ${GLSLANG_VALIDATOR}
+                        --target-env vulkan1.1
+                        -V "${source}"
+                        -o "${output}"
+                DEPENDS "${source}"
+                COMMENT "Compiling ${shader_name}.comp to Vulkan 1.1 SPIR-V"
+                VERBATIM
+            )
+        endif()
         set(ACE_SHADER_OUTPUTS ${ACE_SHADER_OUTPUTS} "${output}" PARENT_SCOPE)
     endfunction()
 
@@ -73,43 +124,71 @@ if(ACE_BUILD_COMPUTE_TEST)
     ace_compile_shader(copy)
     ace_compile_shader(reduction)
     ace_compile_shader(matmul_naive)
-
     add_custom_target(ace-shaders DEPENDS ${ACE_SHADER_OUTPUTS})
 
     add_executable(ace-vector-add-test tests/vector_add.cpp)
     add_dependencies(ace-vector-add-test ace-shaders)
-    target_link_libraries(ace-vector-add-test PRIVATE ace_core ace_options)
+    target_link_libraries(ace-vector-add-test PRIVATE ace_core)
     target_compile_definitions(ace-vector-add-test PRIVATE
         ACE_VECTOR_ADD_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/vector_add.spv"
     )
+    ace_apply_build_settings(ace-vector-add-test)
 
     add_executable(ace-vector-add-bench benchmarks/vector_add_bench.cpp)
     add_dependencies(ace-vector-add-bench ace-shaders)
-    target_link_libraries(ace-vector-add-bench PRIVATE ace_core ace_options)
+    target_link_libraries(ace-vector-add-bench PRIVATE ace_core)
     target_compile_definitions(ace-vector-add-bench PRIVATE
         ACE_VECTOR_ADD_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/vector_add.spv"
     )
+    ace_apply_build_settings(ace-vector-add-bench)
 
     add_executable(ace-kernel-test tests/kernel_suite.cpp)
     add_dependencies(ace-kernel-test ace-shaders)
-    target_link_libraries(ace-kernel-test PRIVATE ace_core ace_options)
+    target_link_libraries(ace-kernel-test PRIVATE ace_core)
     target_compile_definitions(ace-kernel-test PRIVATE
         ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
         ACE_MATMUL_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_naive.spv"
     )
+    ace_apply_build_settings(ace-kernel-test)
 
     add_executable(ace-kernel-bench benchmarks/kernel_bench.cpp)
     add_dependencies(ace-kernel-bench ace-shaders)
-    target_link_libraries(ace-kernel-bench PRIVATE ace_core ace_options)
+    target_link_libraries(ace-kernel-bench PRIVATE ace_core)
     target_compile_definitions(ace-kernel-bench PRIVATE
         ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
         ACE_MATMUL_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_naive.spv"
     )
+    ace_apply_build_settings(ace-kernel-bench)
+
+    if(ACE_BUILD_EXAMPLES)
+        add_executable(ace-vector-add-example examples/vector_add.cpp)
+        add_dependencies(ace-vector-add-example ace-shaders)
+        target_link_libraries(ace-vector-add-example PRIVATE ACE::Core)
+        target_compile_definitions(ace-vector-add-example PRIVATE
+            ACE_VECTOR_ADD_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/vector_add.spv"
+        )
+        ace_apply_build_settings(ace-vector-add-example)
+    endif()
+endif()
+
+if(ACE_ENABLE_GPU_TESTS)
+    enable_testing()
+    add_test(NAME ace-device-info COMMAND $<TARGET_FILE:ace-device-info>)
+    add_test(NAME ace-buffer-roundtrip COMMAND $<TARGET_FILE:ace-buffer-test>)
+    add_test(NAME ace-vector-add COMMAND $<TARGET_FILE:ace-vector-add-test>)
+    add_test(NAME ace-kernel-suite COMMAND $<TARGET_FILE:ace-kernel-test>)
+    add_test(NAME ace-public-api COMMAND $<TARGET_FILE:ace-vector-add-example>)
+    set_tests_properties(
+        ace-device-info ace-buffer-roundtrip ace-vector-add
+        ace-kernel-suite ace-public-api
+        PROPERTIES LABELS "gpu" TIMEOUT 180
+    )
 endif()
 
 include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 install(TARGETS ace_core
     EXPORT ACETargets
@@ -132,6 +211,31 @@ if(ACE_BUILD_COMPUTE_TEST)
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES ${ACE_SHADER_OUTPUTS}
             DESTINATION ${CMAKE_INSTALL_DATADIR}/ace/shaders)
+    if(ACE_BUILD_EXAMPLES)
+        install(TARGETS ace-vector-add-example
+                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
 endif()
 
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+configure_package_config_file(
+    cmake/ACEConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/ACEConfig.cmake"
+    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/ACE"
+)
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/ACEConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+install(EXPORT ACETargets
+    FILE ACETargets.cmake
+    NAMESPACE ACE::
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/ACE"
+)
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/ACEConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/ACEConfigVersion.cmake"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/ACE"
+)

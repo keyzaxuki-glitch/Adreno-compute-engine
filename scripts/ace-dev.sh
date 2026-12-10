@@ -1,0 +1,129 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+BUILD_DIR="$ROOT/build/development"
+JOBS=${ACE_BUILD_JOBS:-2}
+
+usage() {
+    cat <<'USAGE'
+ACE Development Mode (Debug only)
+
+Usage:
+  ./scripts/ace-dev.sh check
+  ./scripts/ace-dev.sh configure
+  ./scripts/ace-dev.sh build [cmake-build-options]
+  ./scripts/ace-dev.sh test
+  ./scripts/ace-dev.sh device-info [args...]
+  ./scripts/ace-dev.sh buffer-test
+  ./scripts/ace-dev.sh vector-add-test
+  ./scripts/ace-dev.sh kernel-test
+  ./scripts/ace-dev.sh public-api
+  ./scripts/ace-dev.sh benchmark <copy|reduction|matmul> [args...]
+
+The script refuses to build or run from a Production/Release build directory.
+USAGE
+}
+
+check_tools() {
+    missing=0
+    for tool in cmake ninja c++ glslangValidator spirv-val; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            echo "Missing development dependency: $tool" >&2
+            missing=1
+        fi
+    done
+    if [ "$missing" -ne 0 ]; then
+        echo "Install the missing build tools, Vulkan development files, and SPIR-V Tools." >&2
+        return 1
+    fi
+}
+
+configure_dev() {
+    check_tools
+    cd "$ROOT"
+    cmake --preset development
+}
+
+ensure_dev_config() {
+    check_tools
+    if [ ! -f "$BUILD_DIR/CMakeCache.txt" ]; then
+        configure_dev
+    fi
+
+    if ! grep -qx 'ACE_DEVELOPMENT_MODE:BOOL=ON' "$BUILD_DIR/CMakeCache.txt" ||
+       ! grep -qx 'CMAKE_BUILD_TYPE:STRING=Debug' "$BUILD_DIR/CMakeCache.txt" ||
+       ! grep -qx 'ACE_VALIDATE_SPIRV:BOOL=ON' "$BUILD_DIR/CMakeCache.txt" ||
+       ! grep -qx 'ACE_ENABLE_GPU_TESTS:BOOL=ON' "$BUILD_DIR/CMakeCache.txt"; then
+        echo "Refusing to continue: $BUILD_DIR is not a validated Development/Debug build." >&2
+        echo "Remove that build directory or run: ./scripts/ace-dev.sh configure" >&2
+        return 1
+    fi
+}
+
+build_all() {
+    ensure_dev_config
+    cd "$ROOT"
+    cmake --build "$BUILD_DIR" --parallel "$JOBS" "$@"
+}
+
+run_target() {
+    target=$1
+    shift
+    ensure_dev_config
+    cd "$ROOT"
+    cmake --build "$BUILD_DIR" --parallel "$JOBS" --target "$target"
+    executable="$BUILD_DIR/$target"
+    if [ ! -x "$executable" ]; then
+        echo "Expected executable was not produced: $executable" >&2
+        return 1
+    fi
+    "$executable" "$@"
+}
+
+command_name=${1:-help}
+if [ "$#" -gt 0 ]; then shift; fi
+
+case "$command_name" in
+    help|-h|--help)
+        usage
+        ;;
+    check)
+        check_tools
+        echo "Development build dependencies: OK"
+        ;;
+    configure)
+        configure_dev
+        ;;
+    build)
+        build_all "$@"
+        ;;
+    test)
+        ensure_dev_config
+        cd "$ROOT"
+        cmake --build "$BUILD_DIR" --parallel "$JOBS"
+        ctest --test-dir "$BUILD_DIR" --output-on-failure
+        ;;
+    device-info)
+        run_target ace-device-info "$@"
+        ;;
+    buffer-test)
+        run_target ace-buffer-test "$@"
+        ;;
+    vector-add-test)
+        run_target ace-vector-add-test "$@"
+        ;;
+    kernel-test)
+        run_target ace-kernel-test "$@"
+        ;;
+    public-api)
+        run_target ace-vector-add-example "$@"
+        ;;
+    benchmark)
+        run_target ace-kernel-bench "$@"
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

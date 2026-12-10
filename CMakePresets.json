@@ -1,0 +1,61 @@
+{
+  "version": 2,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "development",
+      "displayName": "Development (Debug + Vulkan/SPIR-V validation)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/development",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ACE_DEVELOPMENT_MODE": "ON",
+        "ACE_VALIDATE_SPIRV": "ON",
+        "ACE_ENABLE_GPU_TESTS": "ON",
+        "ACE_BUILD_DEVICE_INFO": "ON",
+        "ACE_BUILD_BUFFER_TEST": "ON",
+        "ACE_BUILD_COMPUTE_TEST": "ON",
+        "ACE_BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
+      "name": "production",
+      "displayName": "Production (Release, development checks disabled)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/production",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ACE_DEVELOPMENT_MODE": "OFF",
+        "ACE_VALIDATE_SPIRV": "OFF",
+        "ACE_ENABLE_GPU_TESTS": "OFF",
+        "ACE_BUILD_DEVICE_INFO": "ON",
+        "ACE_BUILD_BUFFER_TEST": "OFF",
+        "ACE_BUILD_COMPUTE_TEST": "OFF",
+        "ACE_BUILD_EXAMPLES": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "development",
+      "configurePreset": "development"
+    },
+    {
+      "name": "production",
+      "configurePreset": "production"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "development",
+      "configurePreset": "development",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

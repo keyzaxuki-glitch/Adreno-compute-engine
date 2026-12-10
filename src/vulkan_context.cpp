@@ -843,7 +843,9 @@ void printDeviceReport(
            << " Adreno Compute Engine - Device Information\n"
            << "============================================\n";
     output << "ACE version             : "
-           << ACE_VERSION_STRING << '\n';
+           << ACE_VERSION_STRING << '\n'
+           << "Build mode              : "
+           << buildModeName() << '\n';
     output << "Vulkan loader version   : "
            << vulkanVersionString(context.loaderVersion()) << '\n';
     output << "Instance API version    : "

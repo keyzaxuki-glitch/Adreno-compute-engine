@@ -2,6 +2,10 @@
 
 #include <vulkan/vulkan.h>
 
+#ifndef ACE_DEVELOPMENT_MODE
+#define ACE_DEVELOPMENT_MODE 0
+#endif
+
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
@@ -11,7 +15,7 @@
 namespace ace {
 
 struct VulkanContextOptions {
-    bool enableValidation = false;
+    bool enableValidation = ACE_DEVELOPMENT_MODE != 0;
     bool requireValidation = false;
     bool enableDebugUtils = true;
 };

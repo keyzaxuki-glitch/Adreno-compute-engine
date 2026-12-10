@@ -611,11 +611,20 @@ A milestone is complete only when its acceptance criteria pass. Do not skip corr
 
 ## 13. Build and run workflow
 
-The P1 CMake project is now committed. For an existing clone, update it and build with:
+Use the Development preset for implementation and target validation:
 
     git pull --ff-only origin main
-    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-    cmake --build build --parallel 4
+    ./scripts/ace-dev.sh check
+    ./scripts/ace-dev.sh configure
+    ./scripts/ace-dev.sh build
+    ./scripts/ace-dev.sh test
+
+Development uses Debug, requests Vulkan validation when the layer is installed, validates each generated SPIR-V module with `spirv-val`, and registers hardware tests with CTest. The helper refuses to build or run from a Release/Production cache. Run individual checks with `device-info`, `buffer-test`, `vector-add-test`, `kernel-test`, or `public-api`; use `benchmark` only after correctness tests pass.
+
+Production is separate and is not used for development validation:
+
+    cmake --preset production
+    cmake --build --preset production --parallel 4
 
 Run the headless device report:
 
@@ -726,10 +735,13 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P7 reduction kernel passed on Joyeuse / Adreno 618 (10,003 inputs, 157 partial sums, exact uint64 CPU total).
 - [x] P7 naive FP32 matrix multiplication passed on Joyeuse / Adreno 618 (37x23 multiplied by 23x29; absolute/relative tolerance 1e-4).
 - [x] P7 vector-add regression test passed after kernel-suite integration.
-- [ ] P8 Adreno 618 tuning based on measured results.
-- [ ] P9 stable reusable public API and external example integration.
+- [ ] P8 Adreno 618 performance tuning (deferred until API and validation workflow completion).
+- [x] P9 reusable Engine/StorageBuffer/ComputeKernel API, installed ACE::Core CMake package, and external consumer compile integration.
+- [ ] P9 public API runtime smoke test on Joyeuse / Adreno 618.
 
-**Current phase: P8 — Adreno 618 kernel benchmarking and tuning.**
+**Current phase: P9 — target validation of the new public API.**
+
+The Development/Debug workflow and reusable API are implemented. P8 performance tuning remains deferred until the public API smoke test passes on the physical Joyeuse Adreno 618; the next optimization pass will use the recorded kernel baselines.
 
 P1–P7 baseline milestones have target smoke-test coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
 
@@ -740,7 +752,7 @@ Build the project on Joyeuse:
 ```sh
 git pull --ff-only origin main
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel 4
+./scripts/ace-dev.sh build
 ```
 
 Run the staged GPU buffer-copy test:
@@ -762,7 +774,7 @@ Build requirements now include `glslangValidator` (Alpine package commonly provi
 ```sh
 git pull --ff-only origin main
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel 4
+./scripts/ace-dev.sh build
 ./build/ace-vector-add-test
 ```
 
@@ -780,7 +792,7 @@ Build and run on Joyeuse:
 ```sh
 git pull --ff-only origin main
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel 4
+./scripts/ace-dev.sh build
 ./build/ace-vector-add-test
 ./build/ace-vector-add-bench
 ```
@@ -824,8 +836,29 @@ Build and run on Joyeuse:
 ```sh
 git pull --ff-only origin main
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel 4
+./scripts/ace-dev.sh build
 ./build/ace-kernel-test
 ```
 
 P7 baseline correctness is validated on the real Adreno 618. CI compilation remains separate from target runtime validation. The naive matrix kernel is a correctness/performance baseline only; tiled variants and tuning belong to P8.
+
+
+## P9 public C++ API and external consumer
+
+`ace_core` now exports the installable CMake target `ACE::Core` and the `ACEConfig.cmake` package. Applications can include `ace/engine.hpp` without including Vulkan headers or managing Vulkan handles directly.
+
+The public `ace::Engine` creates device-local storage buffers and SPIR-V compute kernels. `Engine::upload` and `Engine::download` manage staging buffers and synchronous transfers; `ComputeKernel::dispatch` uses the existing bounds-checked Vulkan backend. Resource wrappers retain shared engine state, keeping the Vulkan context alive until dependent buffers and kernels are destroyed.
+
+Run the public API smoke example on the target:
+
+```sh
+./scripts/ace-dev.sh public-api
+```
+
+An independent consumer project is provided in `examples/consumer`. CI installs ACE and builds that consumer with `find_package(ACE CONFIG REQUIRED)`, verifying the installed package boundary rather than only linking in-tree targets.
+
+## Development and production mode
+
+- Development: `CMAKE_BUILD_TYPE=Debug`, `ACE_DEVELOPMENT_MODE=ON`, optional Vulkan validation/debug-utils, and SPIR-V validation.
+- Production: `CMAKE_BUILD_TYPE=Release`, `ACE_DEVELOPMENT_MODE=OFF`, no GPU test registration or development-only shader validation.
+- Physical-device tests run only through the Development preset on a real Vulkan compute device. CI compile/package checks are not treated as Adreno runtime validation.

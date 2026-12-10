@@ -1,0 +1,125 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#ifndef ACE_DEVELOPMENT_MODE
+#define ACE_DEVELOPMENT_MODE 0
+#endif
+
+namespace ace {
+
+namespace detail {
+struct EngineState;
+}
+
+class Buffer;
+class ComputePipeline;
+
+struct EngineOptions {
+    // Development builds request the Khronos validation layer when available.
+    bool enableValidation = ACE_DEVELOPMENT_MODE != 0;
+    bool requireValidation = false;
+    bool enableDebugUtils = true;
+};
+
+struct DispatchSize {
+    std::uint32_t x = 1;
+    std::uint32_t y = 1;
+    std::uint32_t z = 1;
+};
+
+struct DeviceSummary {
+    std::string name;
+    std::string driverName;
+    std::string driverInfo;
+    std::uint32_t vendorId = 0;
+    std::uint32_t deviceId = 0;
+    std::uint32_t apiVersion = 0;
+    std::uint32_t maxComputeSharedMemoryBytes = 0;
+    std::uint64_t maxStorageBufferBytes = 0;
+    bool gpuTimestampsAvailable = false;
+};
+
+class StorageBuffer final {
+public:
+    ~StorageBuffer();
+    StorageBuffer(StorageBuffer&& other) noexcept;
+    StorageBuffer& operator=(StorageBuffer&& other) noexcept;
+
+    StorageBuffer(const StorageBuffer&) = delete;
+    StorageBuffer& operator=(const StorageBuffer&) = delete;
+
+    std::uint64_t sizeBytes() const noexcept;
+    bool valid() const noexcept;
+
+private:
+    friend class Engine;
+    friend class ComputeKernel;
+
+    StorageBuffer(std::shared_ptr<detail::EngineState> state,
+                  std::uint64_t sizeBytes);
+
+    // implementation_ must be destroyed before state_ releases the Vulkan context.
+    std::shared_ptr<detail::EngineState> state_;
+    std::unique_ptr<Buffer> implementation_;
+    std::uint64_t sizeBytes_ = 0;
+};
+
+class ComputeKernel final {
+public:
+    ~ComputeKernel();
+    ComputeKernel(ComputeKernel&& other) noexcept;
+    ComputeKernel& operator=(ComputeKernel&& other) noexcept;
+
+    ComputeKernel(const ComputeKernel&) = delete;
+    ComputeKernel& operator=(const ComputeKernel&) = delete;
+
+    void bindStorageBuffer(std::uint32_t binding, const StorageBuffer& buffer);
+    void dispatch(DispatchSize groups,
+                  const void* pushConstants = nullptr,
+                  std::uint32_t pushConstantBytes = 0);
+
+private:
+    friend class Engine;
+
+    ComputeKernel(std::shared_ptr<detail::EngineState> state,
+                  const std::string& spirvPath,
+                  std::vector<std::uint32_t> storageBindings,
+                  std::uint32_t pushConstantBytes);
+
+    std::shared_ptr<detail::EngineState> state_;
+    std::unique_ptr<ComputePipeline> implementation_;
+};
+
+class Engine final {
+public:
+    explicit Engine(const EngineOptions& options = {});
+    ~Engine();
+
+    Engine(Engine&&) noexcept;
+    Engine& operator=(Engine&&) noexcept;
+
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    DeviceSummary deviceSummary() const;
+    StorageBuffer createStorageBuffer(std::uint64_t sizeBytes) const;
+    ComputeKernel createKernel(const std::string& spirvPath,
+                               std::vector<std::uint32_t> storageBindings,
+                               std::uint32_t pushConstantBytes = 0) const;
+
+    // Upload/readback use internal host-visible staging buffers. Transfers are
+    // synchronous and require 4-byte-aligned offsets and byte counts.
+    void upload(StorageBuffer& destination, const void* source,
+                std::uint64_t byteCount, std::uint64_t destinationOffset = 0) const;
+    void download(const StorageBuffer& source, void* destination,
+                  std::uint64_t byteCount, std::uint64_t sourceOffset = 0) const;
+
+private:
+    std::shared_ptr<detail::EngineState> state_;
+};
+
+} // namespace ace

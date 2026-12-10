@@ -1,4 +1,4 @@
-name: CMake build
+name: ACE build validation
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -12,18 +12,51 @@ on:
 
 jobs:
   build:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Development Debug
+            build_type: Debug
+            development_mode: ON
+            validate_spirv: ON
+            build_compute: ON
+          - name: Production Release
+            build_type: Release
+            development_mode: OFF
+            validate_spirv: OFF
+            build_compute: OFF
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install Vulkan development headers and shader compiler
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes cmake ninja-build libvulkan-dev glslang-tools
+          sudo apt-get install --yes cmake ninja-build libvulkan-dev glslang-tools spirv-tools
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DACE_DEVELOPMENT_MODE=${{ matrix.development_mode }}
+          -DACE_VALIDATE_SPIRV=${{ matrix.validate_spirv }}
+          -DACE_BUILD_COMPUTE_TEST=${{ matrix.build_compute }}
+          -DACE_BUILD_EXAMPLES=${{ matrix.build_compute }}
+          -DACE_ENABLE_GPU_TESTS=OFF
 
       - name: Build
         run: cmake --build build --parallel 2
+
+      - name: Install ACE package
+        run: cmake --install build --prefix "$RUNNER_TEMP/ace-install"
+
+      - name: Configure external consumer
+        run: >
+          cmake -S examples/consumer -B build-consumer -G Ninja
+          -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/ace-install"
+
+      - name: Build external consumer
+        run: cmake --build build-consumer --parallel 2
