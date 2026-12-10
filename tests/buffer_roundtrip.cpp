@@ -20,9 +20,10 @@ int main() {
 
         const VkDeviceSize bytes =
             static_cast<VkDeviceSize>(input.size() * sizeof(input[0]));
+        constexpr VkDeviceSize dataOffset = 16;
         ace::Buffer buffer(
             context,
-            bytes,
+            bytes + 32,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -31,8 +32,8 @@ int main() {
                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT
         );
 
-        buffer.write(input.data(), bytes);
-        buffer.read(output.data(), bytes);
+        buffer.write(input.data(), bytes, dataOffset);
+        buffer.read(output.data(), bytes, dataOffset);
 
         if (input != output) {
             throw std::runtime_error("Buffer round-trip data mismatch.");
