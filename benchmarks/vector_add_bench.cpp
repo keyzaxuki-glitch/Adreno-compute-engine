@@ -220,8 +220,12 @@ int main() {
                   << "GPU timestamps: "
                   << (profiler.gpuTimestampsAvailable() ? "available" : "unavailable")
                   << '\n'
+                  << "Timestamp valid bits: "
+                  << context.deviceInfo().computeQueue.timestampValidBits << '\n'
+                  << "Timestamp period [ns]: "
+                  << context.deviceInfo().properties.limits.timestampPeriod << '\n'
                   << "GPU scope: command interval (barriers + bind + dispatch)\n"
-                  << "CPU submit scope: record + submit + fence wait\n"
+                  << "CPU submit scope: record + submit + fence wait + query retrieval\n"
                   << "End-to-end scope: upload + GPU + readback (excludes CPU validation)\n"
                   << "Correctness: exact uint32_t match\n";
 
