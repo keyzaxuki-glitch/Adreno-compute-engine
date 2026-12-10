@@ -40,18 +40,6 @@ std::string lowercase(std::string value) {
     return value;
 }
 
-std::string compactAlphanumeric(const std::string& value) {
-    std::string result;
-    result.reserve(value.size());
-
-    for (const unsigned char character : value) {
-        if (std::isalnum(character)) {
-            result += static_cast<char>(std::tolower(character));
-        }
-    }
-    return result;
-}
-
 std::vector<VkLayerProperties> instanceLayers() {
     std::uint32_t count = 0;
     checkVk(
@@ -269,13 +257,11 @@ int deviceScore(
             return -1;
     }
 
+    // Keep device selection vendor/model agnostic. Adreno is a small
+    // tie-breaker within the same device class, never above a discrete GPU.
     const auto name = lowercase(properties.deviceName);
-    const auto compactName = compactAlphanumeric(properties.deviceName);
-    if (compactName.find("adreno618") != std::string::npos ||
-        compactName.find("adrenotm618") != std::string::npos) {
-        score += 1000;
-    } else if (name.find("adreno") != std::string::npos) {
-        score += 200;
+    if (name.find("adreno") != std::string::npos) {
+        score += 10;
     }
 
     if ((queue.flags & VK_QUEUE_GRAPHICS_BIT) == 0U) {

@@ -6,6 +6,10 @@
 >
 > Copy, reduction, naive FP32 matrix multiplication, and vector-add tests have passed on the physical Joyeuse Adreno 618 with Mesa Turnip 26.1.6. P8 baseline benchmarks are implemented and measured. P9 now provides a reusable C++ API and installable CMake package; its new public-API runtime test on Joyeuse is the remaining gate before performance tuning. Development Debug and Production Release CI builds both pass.
 
+## Hardware device selection
+
+ACE ranks supported devices by hardware class (discrete, integrated, then virtual), prefers compute-only queue families, and excludes CPU/software implementations. Vendor/model names are not hardcoded as preferred devices; Adreno is only a minor tie-breaker within the same class.
+
 ## 1. Project overview
 
 Adreno Compute Engine (ACE) is a C++17 library that provides a reusable abstraction for general-purpose GPU computing through Vulkan.
