@@ -1,0 +1,21 @@
+# CMake build output
+/build/
+/cmake-build-*/
+
+# Generated compiler artifacts
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.spv
+
+# IDE/editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Test and diagnostic output
+Testing/
+ace-env-report-*.txt
