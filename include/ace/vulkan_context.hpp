@@ -9,7 +9,6 @@
 namespace ace {
 
 struct VulkanContextOptions {
-    // Validation is opt-in because the layer is not installed on every target.
     bool enableValidation = false;
     bool requireValidation = false;
     bool enableDebugUtils = true;
@@ -55,6 +54,9 @@ public:
     std::uint32_t loaderVersion() const noexcept;
     std::uint32_t instanceApiVersion() const noexcept;
 
+    VkDevice device() const noexcept;
+    VkPhysicalDevice physicalDevice() const noexcept;
+
 private:
     void initialize();
     void shutdown() noexcept;
@@ -74,9 +76,6 @@ private:
 };
 
 std::string vulkanVersionString(std::uint32_t version);
-void printDeviceReport(
-    std::ostream& output,
-    const VulkanContext& context
-);
+void printDeviceReport(std::ostream& output, const VulkanContext& context);
 
 } // namespace ace
