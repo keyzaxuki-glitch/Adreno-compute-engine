@@ -1,0 +1,727 @@
+# Adreno Compute Engine (ACE)
+
+**A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
+
+> **Project status: Design specification**
+>
+> This repository is currently at the documentation and architecture stage. This document defines the proposed scope, architecture, API direction, milestones, and acceptance criteria. It does not claim that the runtime, kernels, or benchmarks have been implemented.
+
+## 1. Project overview
+
+Adreno Compute Engine (ACE) is a planned C++17 library that provides a reusable abstraction for general-purpose GPU computing through Vulkan.
+
+The first development target is the following environment:
+
+| Item | Target |
+|---|---|
+| Device | Xiaomi Redmi Note 9 Pro (Joyeuse) |
+| SoC | Qualcomm Snapdragon 720G (SM7125) |
+| GPU | Qualcomm Adreno 618 |
+| Operating system | postmarketOS / Alpine Linux |
+| Vulkan implementation | Mesa Turnip (Freedreno) |
+| Compute API | Vulkan Compute |
+| Language | C++17 |
+| Build system | CMake |
+| Shader format | SPIR-V |
+| Shader source | GLSL compute shaders |
+
+The library should remain usable on other Vulkan-capable GPUs. Adreno 618 is the first optimization target, not a hard-coded runtime requirement.
+
+### 1.1 Main goal
+
+Provide a practical C++ interface for:
+
+- Discovering and initializing a Vulkan compute device.
+- Creating GPU buffers and transferring data.
+- Loading SPIR-V compute shaders.
+- Dispatching compute workloads.
+- Synchronizing CPU and GPU work safely.
+- Measuring GPU execution and end-to-end latency.
+- Reusing common compute kernels across applications.
+
+The first deliverable is a reliable compute foundation. Performance tuning follows correctness, validation, and measurement.
+
+### 1.2 Design principles
+
+1. **Correctness first:** every kernel must have a CPU reference or another trustworthy validation path.
+2. **Portable core:** use standard Vulkan functionality before adding vendor-specific paths.
+3. **Explicit resource ownership:** Vulkan handles and memory must have clear lifetimes.
+4. **Measurable performance:** separate GPU execution time from CPU submission and transfer time.
+5. **Incremental optimization:** preserve a correct baseline kernel before introducing tuned variants.
+6. **No hidden fallback:** report clearly which physical device performed the work.
+7. **Small dependency set:** avoid large frameworks until a concrete need is demonstrated.
+
+## 2. Scope and non-goals
+
+### 2.1 In scope
+
+- Vulkan compute device discovery and capability reporting.
+- Compute queues, command pools, command buffers, and synchronization.
+- Storage buffers and staging transfers.
+- SPIR-V shader loading and compute pipeline creation.
+- Descriptor sets and push constants.
+- Buffer barriers and compute-to-host visibility.
+- GPU timestamp profiling when supported.
+- Basic kernels: vector addition, copy, reduction, and matrix multiplication.
+- Tests, examples, and reproducible benchmarks.
+- Adreno 618-specific tuning based on measured results.
+
+### 2.2 Not in the initial scope
+
+- Vulkan graphics, window systems, or display rendering.
+- A CUDA-compatible API or CUDA implementation.
+- An OpenCL backend.
+- Android application integration.
+- Neural-network graph execution or a complete inference runtime.
+- Automatic shader compilation at runtime.
+- Qualcomm proprietary SDK requirements.
+- Kernel/driver modifications or a requirement for /dev/kgsl-3d0.
+- A promise that every workload will be faster on the GPU than on the CPU.
+
+AI inference, camera processing, image processing, and scientific computing are potential consumers of ACE. They are not part of the first runtime milestone.
+
+## 3. Target platform and runtime requirements
+
+### 3.1 Initial platform
+
+Development and validation will prioritize postmarketOS on the Joyeuse device, using the system Vulkan loader and Mesa Turnip driver.
+
+The implementation must discover devices through Vulkan. It must not assume:
+
+- A fixed DRM render-node number.
+- A fixed Vulkan physical-device index.
+- A particular memory-type index.
+- A particular queue-family index.
+- That optional Vulkan features are available.
+- That the Vulkan loader version equals the physical device API version.
+
+The device name, vendor/device identifiers, API version, driver information, queue capabilities, memory properties, and relevant compute limits must be queried at runtime.
+
+### 3.2 Build-time dependencies
+
+The planned build environment requires:
+
+- A C++17 compiler.
+- CMake.
+- Ninja or another supported CMake generator.
+- Vulkan headers.
+- Vulkan loader development files.
+- glslangValidator for compiling GLSL compute shaders to SPIR-V.
+- Vulkan validation layers for development when available.
+
+Exact Alpine package names and minimum versions will be documented after checking the target repositories and validating the first build on the device. Runtime deployment should not require the shader compiler when precompiled SPIR-V files are shipped.
+
+### 3.3 Vulkan version policy
+
+The initial implementation should use a conservative Vulkan baseline and query actual device capabilities.
+
+- **Baseline:** Vulkan 1.1-compatible compute functionality.
+- **Optional path:** Vulkan 1.2/1.3 features only after checking device support.
+- Do not make synchronization2, timeline semaphores, descriptor indexing, or other optional features mandatory for the first MVP.
+- Prefer ordinary queue submission and fence-based completion initially.
+- Add newer synchronization paths behind capability checks after the baseline is stable.
+
+The loader's supported instance version and the physical device's supported API version are separate values and must be reported separately.
+
+## 4. High-level architecture
+
+    +------------------------------------------------------+
+    |                  Applications                        |
+    |       AI / Camera / Image / Scientific / Tools        |
+    +---------------------------+--------------------------+
+                                |
+                                v
+    +------------------------------------------------------+
+    |                ACE Public C++ API                    |
+    |   Engine | Buffer | Kernel | Dispatch | Profiler     |
+    +---------------------------+--------------------------+
+                                |
+                                v
+    +------------------------------------------------------+
+    |                  ACE Core                            |
+    | Device selection | Capabilities | Error handling     |
+    | Resource lifetime | Validation | Configuration       |
+    +---------------------------+--------------------------+
+                                |
+                                v
+    +------------------------------------------------------+
+    |               Vulkan Compute Backend                 |
+    | Buffers | Memory | Descriptors | Pipelines            |
+    | Commands | Barriers | Queue submission | Fences       |
+    +---------------------------+--------------------------+
+                                |
+                                v
+    +------------------------------------------------------+
+    |               Mesa Turnip / Vulkan                   |
+    |                    Freedreno                         |
+    +---------------------------+--------------------------+
+                                |
+                                v
+    +------------------------------------------------------+
+    |             Qualcomm Adreno GPU                      |
+    |                    Adreno 618                        |
+    +------------------------------------------------------+
+
+### 4.1 Public API layer
+
+The public API should hide repetitive Vulkan setup while preserving explicit control over important operations.
+
+Responsibilities:
+
+- Own and expose the engine/device context.
+- Create and describe buffers.
+- Load compiled compute kernels.
+- Bind resources and dispatch work.
+- Wait for submitted work.
+- Query device capabilities and profiling results.
+- Return actionable errors instead of silently ignoring failures.
+
+The public API must not expose raw Vulkan handles as its primary interface. A limited advanced API may expose native handles later, with clear lifetime and synchronization rules.
+
+### 4.2 Core layer
+
+Responsibilities:
+
+- Vulkan instance and physical-device discovery.
+- Compute queue-family selection.
+- Logical-device creation.
+- Capability and limit reporting.
+- Resource lifetime tracking.
+- Consistent error/result types.
+- Debug naming and validation integration where supported.
+
+### 4.3 Vulkan backend
+
+Responsibilities:
+
+- Buffer and device-memory allocation.
+- Host mapping and staging transfers.
+- Descriptor-set layouts and descriptor allocation.
+- Shader modules and compute pipelines.
+- Command recording and submission.
+- Pipeline barriers and memory visibility.
+- Fence-based completion and optional timestamp queries.
+
+Vulkan objects must be destroyed in dependency-safe order. The engine/device context must outlive resources created from it.
+
+### 4.4 Kernel layer
+
+Kernels are independent compute workloads. Each kernel defines:
+
+- Its shader source and compiled SPIR-V artifact.
+- Descriptor bindings and resource access.
+- Push-constant layout, if used.
+- Local workgroup dimensions.
+- Dispatch-size requirements.
+- Required synchronization and memory visibility.
+- Input bounds and output correctness rules.
+
+The first kernels should be intentionally simple. Optimized variants must be selectable and benchmarkable against a reference implementation.
+
+## 5. Proposed source tree
+
+The following is the intended structure. It is a design target, not a claim that these files already exist.
+
+    Adreno-compute-engine/
+    ├── README.md
+    ├── CMakeLists.txt
+    ├── cmake/
+    │   └── FindVulkanTools.cmake
+    ├── include/
+    │   └── ace/
+    │       ├── ace.hpp
+    │       ├── engine.hpp
+    │       ├── device_info.hpp
+    │       ├── buffer.hpp
+    │       ├── kernel.hpp
+    │       ├── dispatch.hpp
+    │       ├── profiler.hpp
+    │       └── result.hpp
+    ├── src/
+    │   ├── core/
+    │   │   ├── engine.cpp
+    │   │   ├── device_selection.cpp
+    │   │   └── result.cpp
+    │   └── backend/
+    │       └── vulkan/
+    │           ├── instance.cpp
+    │           ├── device.cpp
+    │           ├── queue.cpp
+    │           ├── memory.cpp
+    │           ├── buffer.cpp
+    │           ├── pipeline.cpp
+    │           ├── descriptor.cpp
+    │           ├── command.cpp
+    │           └── profiler.cpp
+    ├── shaders/
+    │   ├── common/
+    │   ├── vector_add/
+    │   ├── copy/
+    │   ├── reduction/
+    │   └── matmul/
+    ├── examples/
+    │   ├── device_info/
+    │   ├── vector_add/
+    │   └── matmul/
+    ├── tests/
+    │   ├── unit/
+    │   └── integration/
+    └── benchmarks/
+        ├── transfer/
+        ├── dispatch/
+        └── kernels/
+
+A directory or source file should be added only when its implementation milestone begins. Avoid creating empty placeholder modules solely to match this diagram.
+
+## 6. Core subsystem design
+
+### 6.1 Engine and device selection
+
+The engine initialization sequence is:
+
+1. Create a Vulkan instance.
+2. Enable debug utilities and validation only when available and requested.
+3. Enumerate physical devices.
+4. Query each device's properties, features, memory, and queue families.
+5. Identify queue families that support compute operations.
+6. Select a suitable device according to an explicit selection policy.
+7. Query and enable only the required supported features.
+8. Create the logical device and compute queue.
+9. Initialize command and resource-management objects.
+10. Expose a device-information report.
+
+Default selection should prefer a suitable hardware GPU over a software implementation, but the selection policy must be visible and overrideable. The engine must print the selected device and driver so that a benchmark cannot silently run on an unexpected device.
+
+A future explicit selection option may support device index, vendor/device identifier, or device name. An index is only meaningful for the current enumeration and must not be treated as a persistent device identity.
+
+### 6.2 Capability report
+
+At minimum, the diagnostic example should report:
+
+- Physical-device name and type.
+- Vendor ID and device ID.
+- Device API version.
+- Driver name/version when available.
+- Queue-family index and timestamp-valid bits.
+- Maximum compute workgroup dimensions and invocation count.
+- Maximum storage-buffer range.
+- Push-constant size limit.
+- Relevant memory heaps and memory types.
+- Enabled optional features.
+
+The report should distinguish queried support from features actually enabled on the logical device.
+
+### 6.3 Buffer and memory manager
+
+The first memory implementation should prioritize correctness and transparency over aggressive suballocation.
+
+Initial buffer roles:
+
+- **Device-local storage:** frequently accessed by compute shaders.
+- **Host-visible upload/staging:** CPU-to-GPU input.
+- **Host-visible readback:** GPU-to-CPU output.
+- **Uniform/storage metadata:** small parameter or structured-data buffers when needed.
+
+Memory policy:
+
+- Select memory types by required and preferred property flags.
+- Prefer device-local memory for compute-heavy storage when available.
+- Prefer host-coherent memory for simple mapped transfers when available.
+- Support explicit flush/invalidate operations for non-coherent mapped memory.
+- Align non-coherent ranges to nonCoherentAtomSize.
+- Check allocation size, offset, and buffer-range limits.
+- Keep buffer usage flags consistent with actual operations.
+- Never assume host-visible device-local memory exists.
+
+For the MVP, one Vulkan allocation per buffer is acceptable if it simplifies correctness. A suballocator or memory pool can be introduced after profiling demonstrates that allocation overhead is significant.
+
+Buffer states and access transitions must be tracked sufficiently to produce correct barriers. The first API may use explicit transition or submission operations rather than attempting a fully automatic resource-state system.
+
+### 6.4 Shader and pipeline management
+
+The first version uses offline shader compilation:
+
+    GLSL compute shader
+           |
+           | glslangValidator
+           v
+    SPIR-V (.spv)
+           |
+           | ACE runtime
+           v
+    VkShaderModule -> Descriptor Layout -> Pipeline Layout
+           -> Compute Pipeline -> Dispatch
+
+Rules:
+
+- Runtime loads validated SPIR-V modules.
+- Shader compilation is a build-time operation.
+- Pipeline creation errors must include shader/module context.
+- Descriptor binding numbers and types must match the shader.
+- Push-constant ranges must match shader declarations and device limits.
+- Local workgroup sizes must respect physical-device limits.
+- Kernel dispatch dimensions must be checked before submission.
+- Every kernel must guard against out-of-range global invocation IDs unless its dispatch contract guarantees exact coverage.
+
+Pipeline caching may be added after the first working compute example. Persistent cache files must be invalidated or safely ignored when driver/device cache compatibility changes.
+
+### 6.5 Command submission and synchronization
+
+The MVP should use a straightforward submission model:
+
+- One compute queue.
+- A command pool owned by the backend.
+- Command buffers recorded for explicit workloads.
+- Fence-based completion.
+- Explicit pipeline barriers for relevant producer/consumer transitions.
+- Host waits only when the API requests completed results.
+
+The design must distinguish:
+
+- Execution ordering.
+- Memory visibility.
+- Host completion.
+- Resource lifetime.
+
+A fence signaling completion does not replace a required memory barrier. Likewise, a memory barrier does not mean the CPU may read a resource before GPU execution has completed.
+
+Do not add multiple queues, asynchronous transfer queues, timeline semaphores, or a complex scheduler until a measured use case requires them.
+
+### 6.6 Profiling and diagnostics
+
+The profiler should offer two separate timing categories:
+
+1. **GPU execution time:** Vulkan timestamp queries, only when supported by the selected queue/device.
+2. **CPU/end-to-end time:** host-side wall-clock measurements around upload, submission, waiting, and readback.
+
+GPU timestamp support must be checked using the queue family's timestamp-valid bits. Convert timestamp differences using the reported timestamp period and handle valid-bit wraparound correctly.
+
+The benchmark output must label the timing method. Do not present CPU wall-clock time as GPU time or compare measurements with different scopes as if they were equivalent.
+
+Diagnostics should include:
+
+- Selected device and driver.
+- Workload dimensions.
+- Workgroup dimensions and dispatch count.
+- Upload, execution, and readback timing where measurable.
+- Warm-up count and measured iteration count.
+- Average, median, minimum, and variability.
+- Correctness/validation result.
+- Relevant device limits and optional-feature status.
+
+## 7. Public API direction
+
+The following is an illustrative API direction only. It is not implemented and may change as the first runtime is built.
+
+    #include <ace/ace.hpp>
+
+    int main() {
+        ace::Engine engine;
+
+        // Initialization should return a structured result in the real API.
+        auto status = engine.initialize();
+        if (!status) {
+            return 1;
+        }
+
+        const auto device = engine.deviceInfo();
+        // Print device.name, device.apiVersion, and device.driverName.
+
+        auto input = engine.createBuffer(/* size and usage */);
+        auto output = engine.createBuffer(/* size and usage */);
+
+        auto kernel = engine.loadKernel("shaders/vector_add.spv");
+
+        // Upload input data, bind resources, and dispatch.
+        // Exact method names and types will be finalized during implementation.
+
+        engine.waitIdle();
+        return 0;
+    }
+
+### 7.1 API requirements
+
+- Initialization and resource creation must report errors.
+- Buffer sizes and offsets use explicit byte units.
+- Dispatch dimensions are explicit and validated.
+- Upload/readback operations must define whether they are synchronous or asynchronous.
+- Resource ownership must be RAII-based.
+- A resource must not outlive its engine/device context.
+- Destruction must not race with pending GPU work.
+- The API must make synchronization requirements understandable.
+- Raw Vulkan escape hatches, if added, must be clearly marked as advanced.
+
+### 7.2 Error model
+
+The public API should use a consistent result/error model rather than relying on unchecked exceptions or silent failure.
+
+Errors should retain useful context, such as:
+
+- Vulkan operation that failed.
+- VkResult, when applicable.
+- Resource or shader name.
+- Requested size or dispatch dimensions.
+- Device/driver context where relevant.
+
+The precise Result<T> and error-code definitions will be finalized in the initial implementation milestone.
+
+## 8. Initial kernel roadmap
+
+| Kernel | Purpose | Priority |
+|---|---|---:|
+| Device information | Validate Vulkan device discovery | P0 |
+| Vector addition | First end-to-end compute dispatch | P1 |
+| Buffer copy | Validate transfer and memory visibility | P1 |
+| Matrix multiplication baseline | Establish a correctness/performance reference | P2 |
+| Tiled matrix multiplication | Explore workgroup/shared-memory optimization | P3 |
+| Reduction | Test synchronization and parallel aggregation | P3 |
+| Image operations | Add image-specific formats and workloads later | P4 |
+
+### 8.1 Matrix multiplication strategy
+
+Matrix multiplication is a benchmark workload, not the only purpose of ACE.
+
+Implementation sequence:
+
+1. Implement a simple, bounds-checked reference compute shader.
+2. Validate output against a CPU reference.
+3. Establish upload, dispatch, and readback timing separately.
+4. Add a tiled shader variant.
+5. Sweep supported workgroup sizes and tile shapes.
+6. Measure register pressure, local/shared-memory use, and occupancy-related constraints where observable.
+7. Keep the fastest validated variant for each supported workload range.
+8. Record the device/driver configuration alongside results.
+
+Do not assume that a larger tile, more dispatch rows, or a larger workgroup is always faster. Adreno 618 tuning must be based on measured results.
+
+## 9. Benchmark methodology
+
+Benchmark results are meaningful only when the workload and timing boundaries are documented.
+
+### 9.1 Required procedure
+
+- Build with release optimization.
+- Record the exact commit and build configuration.
+- Record physical-device and driver information.
+- Run warm-up iterations before measured iterations.
+- Use the same input sizes and correctness checks for comparisons.
+- Run multiple measured iterations.
+- Report median and spread, not only the best result.
+- Separate upload, GPU execution, and readback when possible.
+- Record CPU thread count for CPU comparisons.
+- Avoid comparing results collected under materially different thermal conditions.
+- Re-run correctness validation after every kernel optimization.
+
+### 9.2 Benchmark categories
+
+- **Dispatch overhead:** small workload; measures fixed submission costs.
+- **Compute throughput:** large enough workload to reduce fixed overhead.
+- **Transfer bandwidth:** upload and readback measured independently.
+- **End-to-end latency:** complete application-visible operation.
+- **Scaling:** multiple workload sizes to identify crossover points.
+
+### 9.3 Result format
+
+    ACE benchmark
+    Commit:
+    Date:
+    Device:
+    GPU:
+    Vulkan device API:
+    Driver:
+    Kernel:
+    Input dimensions:
+    Workgroup size:
+    Dispatch dimensions:
+    Warm-up iterations:
+    Measured iterations:
+    Upload time:
+    GPU execution time:
+    Readback time:
+    End-to-end time:
+    Correctness:
+    Notes:
+
+A CPU result is a useful comparison only when it performs the same operation with equivalent precision and validation.
+
+## 10. Testing and correctness
+
+Testing is required before performance claims.
+
+### 10.1 Unit tests
+
+Test host-side logic independently where practical:
+
+- Dimension and byte-size calculations.
+- Dispatch-size calculations.
+- Alignment helpers.
+- Capability selection.
+- Error formatting.
+- Benchmark statistics.
+
+### 10.2 Vulkan integration tests
+
+Run on a real Vulkan compute device:
+
+- Instance and device initialization.
+- Compute queue selection.
+- Buffer creation and destruction.
+- Upload and readback.
+- Shader loading and pipeline creation.
+- Vector-add dispatch.
+- Buffer copy and visibility.
+- Invalid shader and invalid dispatch error paths.
+- Repeated create/dispatch/destroy cycles.
+
+### 10.3 Kernel validation
+
+For every kernel:
+
+- Test minimum and non-multiple dimensions.
+- Test dimensions larger than one workgroup.
+- Test boundary and tail handling.
+- Validate output against a CPU reference.
+- Include tolerance rules for floating-point results.
+- Test repeated dispatches and resource reuse.
+
+Validation layers should be enabled during development when available. Their absence must be reported rather than treated as proof that the application is validation-clean.
+
+## 11. Performance and Adreno-specific optimization policy
+
+Adreno-specific optimization starts only after the portable baseline is correct.
+
+Potential optimization areas:
+
+- Workgroup-size and tile-size sweeps.
+- Reducing dispatch count.
+- Coalesced storage-buffer access.
+- Avoiding unnecessary CPU/GPU transfers.
+- Reusing buffers and pipelines.
+- Reducing allocation and descriptor-update overhead.
+- Appropriate vectorized data layouts.
+- Shared/local memory use only when supported and beneficial.
+- Pipeline cache reuse.
+- Avoiding synchronization that is not required.
+
+Every optimization must have:
+
+1. A baseline result.
+2. A correctness comparison.
+3. A repeatable benchmark.
+4. A clear record of the device and driver.
+5. A measured benefit large enough to justify complexity.
+
+Do not hard-code Adreno assumptions into generic core code. Device-specific variants should be selected through capability checks and benchmark evidence.
+
+## 12. Development milestones
+
+Milestones are ordered so each stage produces a testable result.
+
+| Milestone | Deliverable | Acceptance criteria |
+|---|---|---|
+| P0 — Design | This architecture specification | Scope and interfaces reviewed |
+| P1 — Bootstrap | CMake project and device-info example | Builds and reports the selected Vulkan device |
+| P2 — Runtime | Instance, device, queue, errors, RAII | Clean initialization and shutdown |
+| P3 — Memory | Buffers, mapping, upload, readback | Round-trip data test passes |
+| P4 — Compute | SPIR-V loading, descriptors, pipeline, dispatch | Vector addition passes CPU validation |
+| P5 — Synchronization | Barriers, fences, resource lifetime rules | Repeated dispatch/readback is correct |
+| P6 — Profiler | Timestamp and host timing | Timing scopes are labeled and repeatable |
+| P7 — Kernels | Copy, reduction, matrix multiplication | Correctness tests pass |
+| P8 — Tuning | Adreno 618 kernel variants | Improvements are benchmarked and documented |
+| P9 — Reuse | Stable public API and example integration | External example uses ACE without backend internals |
+
+A milestone is complete only when its acceptance criteria pass. Do not skip correctness tests to reach a benchmark milestone.
+
+## 13. Build and run workflow
+
+The exact commands will be finalized when the P1 build files are committed. The intended workflow is:
+
+    git clone https://github.com/keyzaxuki-glitch/Adreno-compute-engine.git
+    cd Adreno-compute-engine
+
+    # Planned after the CMake project is implemented:
+    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build build
+
+Before building or running on the target, verify that:
+
+- The Vulkan loader is installed.
+- The Mesa Turnip driver is discoverable by the loader.
+- The selected physical device is Adreno 618, not a software device.
+- The device exposes a compute-capable queue.
+- Required SPIR-V files exist.
+- The application can access the relevant DRM device through the active system configuration.
+
+The first diagnostic executable should print device and driver information before any kernel benchmark is attempted.
+
+## 14. Repository workflow and coding conventions
+
+- Use C++17 for the initial public API and implementation.
+- Keep Vulkan-specific implementation in src/backend/vulkan/.
+- Keep public headers under include/ace/.
+- Keep shader source under shaders/.
+- Use CMake targets instead of hard-coded compiler commands.
+- Keep examples small and runnable.
+- Make errors explicit; do not silently continue after Vulkan failures.
+- Use RAII for Vulkan resources.
+- Avoid premature abstraction and premature optimization.
+- Keep benchmark output machine-readable in a later milestone.
+- Every performance-related change should include before/after measurements.
+
+Suggested commit sequence:
+
+1. docs: define ACE architecture and development plan
+2. build: add initial CMake project
+3. feat: add Vulkan device discovery
+4. feat: add buffer and transfer abstractions
+5. feat: add compute pipeline and vector add
+6. feat: add compute profiling
+7. feat: add baseline matrix multiplication
+8. perf: tune Adreno compute kernels
+
+## 15. Risks and engineering constraints
+
+| Risk | Mitigation |
+|---|---|
+| Driver feature differences | Query capabilities and use a conservative baseline |
+| Non-coherent host memory | Implement aligned flush/invalidate handling |
+| Incorrect barriers | Define producer/consumer access and validate with tests |
+| GPU/CPU timing confusion | Report timing scopes separately |
+| Thermal variation | Record conditions and use repeated measurements |
+| Over-optimization | Preserve a portable reference implementation |
+| Shader/device mismatch | Validate SPIR-V and report pipeline creation errors |
+| Resource lifetime bugs | Use RAII and test repeated resource cycles |
+| Unexpected software-device selection | Print and verify the selected physical device |
+
+## 16. Definition of the first usable release
+
+The first usable release is not an AI engine. It is a small, dependable Vulkan compute library.
+
+A first release candidate must:
+
+- Build on the target postmarketOS environment.
+- Discover and identify the Adreno 618 through Vulkan.
+- Create and destroy its Vulkan resources cleanly.
+- Upload and read back a buffer correctly.
+- Load a SPIR-V compute shader.
+- Dispatch vector addition and validate the result.
+- Report errors without silently falling back.
+- Provide reproducible CPU and GPU timing information when supported.
+- Include build instructions and a runnable example.
+
+Only after these requirements pass should ACE expand into optimized matrix multiplication, image processing, or AI-oriented kernels.
+
+## 17. Current status
+
+- [x] Repository created.
+- [x] Initial design and architecture documented.
+- [ ] CMake bootstrap.
+- [ ] Vulkan device discovery.
+- [ ] Buffer and memory subsystem.
+- [ ] Compute pipeline and first shader.
+- [ ] Profiler and benchmark harness.
+- [ ] Adreno 618 kernel optimization.
+
+**Current phase: P0 — Design specification.**
+
+The next engineering task is P1: create the smallest CMake project that initializes Vulkan, selects the Adreno 618 compute device, and prints a capability report. No compute-kernel optimization should begin before that diagnostic path works reliably.
