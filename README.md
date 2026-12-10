@@ -610,6 +610,16 @@ For a strict Joyeuse target check (fail unless the selected GPU name contains Ad
 
     ./build/ace-device-info --require-adreno-618
 
+For optional Vulkan validation (uses `VK_LAYER_KHRONOS_validation` when installed):
+
+    ./build/ace-device-info --validation
+
+To require the validation layer and fail clearly if it is unavailable:
+
+    ./build/ace-device-info --require-validation
+
+The debug-utils messenger is enabled automatically when `VK_EXT_debug_utils` is available. It prints Vulkan warning and error messages to standard error. Validation is opt-in; the normal device-info command does not require the validation layer.
+
 The utility does not create a surface or use a display. It excludes CPU/software Vulkan devices, prefers Adreno 618 when present, and prints the actual selected physical device.
 
 Before building or running on the target, verify that:
