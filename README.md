@@ -2,13 +2,13 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P7 baseline kernel suite validated on Joyeuse — v0.1.0**
+> **Project status: P1–P7 baseline smoke tests, P8 benchmark harness, P9 public API — v0.1.0**
 >
-> P1–P7 baseline milestones have target validation on the Joyeuse Adreno 618. Copy, reduction, naive FP32 matrix multiplication, and vector-add regression tests pass on Mesa Turnip 26.1.6. P8 is the next phase: benchmark and tune kernels against these correctness baselines.
+> Copy, reduction, naive FP32 matrix multiplication, and vector-add tests have passed on the physical Joyeuse Adreno 618 with Mesa Turnip 26.1.6. P8 baseline benchmarks are implemented and measured. P9 now provides a reusable C++ API and installable CMake package; its new public-API runtime test on Joyeuse is the remaining gate before performance tuning. Development Debug and Production Release CI builds both pass.
 
 ## 1. Project overview
 
-Adreno Compute Engine (ACE) is a planned C++17 library that provides a reusable abstraction for general-purpose GPU computing through Vulkan.
+Adreno Compute Engine (ACE) is a C++17 library that provides a reusable abstraction for general-purpose GPU computing through Vulkan.
 
 The first development target is the following environment:
 
@@ -735,15 +735,17 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P7 reduction kernel passed on Joyeuse / Adreno 618 (10,003 inputs, 157 partial sums, exact uint64 CPU total).
 - [x] P7 naive FP32 matrix multiplication passed on Joyeuse / Adreno 618 (37x23 multiplied by 23x29; absolute/relative tolerance 1e-4).
 - [x] P7 vector-add regression test passed after kernel-suite integration.
-- [ ] P8 Adreno 618 performance tuning (deferred until API and validation workflow completion).
-- [x] P9 reusable Engine/StorageBuffer/ComputeKernel API, installed ACE::Core CMake package, and external consumer compile integration.
+- [x] P8 copy/reduction/matmul benchmark harness with per-iteration CPU-reference validation; baseline measurements recorded on Joyeuse.
+- [ ] P8 Adreno 618 performance tuning (deferred until public API runtime validation passes).
+- [x] P9 reusable Engine/StorageBuffer/ComputeKernel API and installed ACE::Core CMake package.
+- [x] P9 independent consumer compiles against the installed package in Development Debug and Production Release CI.
 - [ ] P9 public API runtime smoke test on Joyeuse / Adreno 618.
 
 **Current phase: P9 — target validation of the new public API.**
 
-The Development/Debug workflow and reusable API are implemented. P8 performance tuning remains deferred until the public API smoke test passes on the physical Joyeuse Adreno 618; the next optimization pass will use the recorded kernel baselines.
+The Development/Debug workflow and reusable API are implemented. GitHub Actions run #58 passed both Development Debug and Production Release configure/build/install jobs, including the independent consumer build. CI did not run physical-GPU tests. P8 performance tuning remains deferred until the public API smoke test passes on the Joyeuse Adreno 618; the next optimization pass will use the recorded kernel baselines.
 
-P1–P7 baseline milestones have target smoke-test coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
+The P1–P7 baseline smoke tests and kernel correctness tests have target coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
 
 ## P3 buffer and GPU-copy smoke test
 
