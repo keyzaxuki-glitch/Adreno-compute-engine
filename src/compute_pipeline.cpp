@@ -82,11 +82,13 @@ ComputePipeline::ComputePipeline(
         throw std::invalid_argument("Storage-buffer binding numbers must be unique.");
     }
 
-    const auto maxStorageDescriptors =
-        context.deviceInfo().properties.limits.maxPerStageDescriptorStorageBuffers;
-    if (storageBindings_.size() > maxStorageDescriptors) {
+    const auto& limits = context.deviceInfo().properties.limits;
+    const auto maxPerStage = limits.maxPerStageDescriptorStorageBuffers;
+    const auto maxPerSet = limits.maxDescriptorSetStorageBuffers;
+    if (storageBindings_.size() > maxPerStage ||
+        storageBindings_.size() > maxPerSet) {
         throw std::out_of_range(
-            "Storage-buffer descriptor count exceeds the per-stage device limit."
+            "Storage-buffer descriptor count exceeds a physical-device limit."
         );
     }
 
