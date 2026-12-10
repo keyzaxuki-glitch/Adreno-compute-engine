@@ -318,14 +318,17 @@ void Buffer::copyTo(
         return;
     }
 
+    if ((sourceOffset & 3U) != 0U ||
+        (destinationOffset & 3U) != 0U ||
+        (byteCount & 3U) != 0U) {
+        throw std::invalid_argument(
+            "Vulkan buffer-copy offsets and size must be multiples of four bytes."
+        );
+    }
     if (buffer_ == destination.buffer_) {
-        const VkDeviceSize sourceEnd = sourceOffset + byteCount;
-        const VkDeviceSize destinationEnd = destinationOffset + byteCount;
-        if (sourceOffset < destinationEnd && destinationOffset < sourceEnd) {
-            throw std::invalid_argument(
-                "Overlapping regions in the same buffer cannot be copied."
-            );
-        }
+        throw std::invalid_argument(
+            "Source and destination must be different VkBuffer objects."
+        );
     }
 
     VkBufferCopy region{};
