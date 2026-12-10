@@ -13,6 +13,8 @@ void printUsage(const char* executable) {
         << "Usage: " << executable << " [option]\n\n"
         << "Options:\n"
         << "  --require-adreno-618  Fail unless the selected device is Adreno 618\n"
+        << "  --validation          Enable VK_LAYER_KHRONOS_validation when available\n"
+        << "  --require-validation  Fail unless the validation layer is available\n"
         << "  --help                Show this help\n\n"
         << "The utility creates a headless Vulkan instance, selects a hardware\n"
         << "GPU with a compute queue, creates a logical device, and prints\n"
@@ -40,6 +42,7 @@ bool containsAdreno618(const std::string& deviceName) {
 
 int main(int argc, char* argv[]) {
     bool requireAdreno618 = false;
+    ace::VulkanContextOptions contextOptions{};
 
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
@@ -51,6 +54,15 @@ int main(int argc, char* argv[]) {
             requireAdreno618 = true;
             continue;
         }
+        if (argument == "--validation") {
+            contextOptions.enableValidation = true;
+            continue;
+        }
+        if (argument == "--require-validation") {
+            contextOptions.enableValidation = true;
+            contextOptions.requireValidation = true;
+            continue;
+        }
 
         std::cerr << "Unknown option: " << argument << "\n";
         printUsage(argv[0]);
@@ -58,7 +70,7 @@ int main(int argc, char* argv[]) {
     }
 
     try {
-        ace::VulkanContext context;
+        ace::VulkanContext context(contextOptions);
         ace::printDeviceReport(std::cout, context);
 
         const std::string selectedDevice =
@@ -80,6 +92,10 @@ int main(int argc, char* argv[]) {
 
         std::cout << "\nACE Vulkan bootstrap completed successfully.\n";
         return 0;
+    } catch (const ace::VulkanError& error) {
+        std::cerr << "ACE Vulkan failure in " << error.operation()
+                  << ": " << error.what() << '\n';
+        return 1;
     } catch (const std::exception& error) {
         std::cerr << "ACE initialization failed: " << error.what() << '\n';
         return 1;
