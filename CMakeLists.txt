@@ -162,6 +162,14 @@ if(ACE_BUILD_COMPUTE_TEST)
     )
     ace_apply_build_settings(ace-kernel-bench)
 
+    add_executable(ace-public-api-test tests/public_api.cpp)
+    add_dependencies(ace-public-api-test ace-shaders)
+    target_link_libraries(ace-public-api-test PRIVATE ace_core)
+    target_compile_definitions(ace-public-api-test PRIVATE
+        ACE_VECTOR_ADD_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/vector_add.spv"
+    )
+    ace_apply_build_settings(ace-public-api-test)
+
     if(ACE_BUILD_EXAMPLES)
         add_executable(ace-vector-add-example examples/vector_add.cpp)
         add_dependencies(ace-vector-add-example ace-shaders)
@@ -179,10 +187,11 @@ if(ACE_ENABLE_GPU_TESTS)
     add_test(NAME ace-buffer-roundtrip COMMAND $<TARGET_FILE:ace-buffer-test>)
     add_test(NAME ace-vector-add COMMAND $<TARGET_FILE:ace-vector-add-test>)
     add_test(NAME ace-kernel-suite COMMAND $<TARGET_FILE:ace-kernel-test>)
-    add_test(NAME ace-public-api COMMAND $<TARGET_FILE:ace-vector-add-example>)
+    add_test(NAME ace-public-api-example COMMAND $<TARGET_FILE:ace-vector-add-example>)
+    add_test(NAME ace-public-api-contract COMMAND $<TARGET_FILE:ace-public-api-test>)
     set_tests_properties(
         ace-device-info ace-buffer-roundtrip ace-vector-add
-        ace-kernel-suite ace-public-api
+        ace-kernel-suite ace-public-api-example ace-public-api-contract
         PROPERTIES LABELS "gpu" TIMEOUT 180
     )
 endif()
@@ -207,7 +216,7 @@ endif()
 
 if(ACE_BUILD_COMPUTE_TEST)
     install(TARGETS ace-vector-add-test ace-vector-add-bench ace-kernel-test
-                    ace-kernel-bench
+                    ace-kernel-bench ace-public-api-test
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES ${ACE_SHADER_OUTPUTS}
             DESTINATION ${CMAKE_INSTALL_DATADIR}/ace/shaders)

@@ -851,11 +851,14 @@ P7 baseline correctness is validated on the real Adreno 618. CI compilation rema
 
 The public `ace::Engine` creates device-local storage buffers and SPIR-V compute kernels. `Engine::upload` and `Engine::download` manage staging buffers and synchronous transfers; `ComputeKernel::dispatch` uses the existing bounds-checked Vulkan backend. Resource wrappers retain shared engine state, keeping the Vulkan context alive until dependent buffers and kernels are destroyed.
 
-Run the public API smoke example on the target:
+Run the public API smoke example and contract tests on the target:
 
 ```sh
 ./scripts/ace-dev.sh public-api
+./scripts/ace-dev.sh public-api-test
 ```
+
+The contract test checks invalid sizes/ranges, null pointers, alignment, zero-byte no-ops, foreign-engine descriptor binding, unknown bindings, invalid dispatch arguments, push-constant size validation, upload/dispatch/download correctness, and resource lifetime after the owning `Engine` object is destroyed. These tests require a physical Vulkan compute device and are registered in the Development CTest preset.
 
 An independent consumer project is provided in `examples/consumer`. CI installs ACE and builds that consumer with `find_package(ACE CONFIG REQUIRED)`, verifying the installed package boundary rather than only linking in-tree targets.
 

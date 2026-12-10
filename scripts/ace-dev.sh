@@ -119,6 +119,9 @@ case "$command_name" in
     public-api)
         run_target ace-vector-add-example "$@"
         ;;
+    public-api-test)
+        run_target ace-public-api-test "$@"
+        ;;
     benchmark)
         run_target ace-kernel-bench "$@"
         ;;
