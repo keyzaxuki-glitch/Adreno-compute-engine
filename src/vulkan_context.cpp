@@ -1,10 +1,12 @@
 #include "ace/vulkan_context.hpp"
 #include "ace/version.hpp"
+#include "ace/error.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <iomanip>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -12,15 +14,6 @@
 
 namespace ace {
 namespace {
-
-void checkVk(const VkResult result, const char* operation) {
-    if (result != VK_SUCCESS) {
-        std::ostringstream message;
-        message << operation << " failed with VkResult "
-                << static_cast<int>(result);
-        throw std::runtime_error(message.str());
-    }
-}
 
 bool isAtLeastVulkan11(const std::uint32_t version) {
     const auto major = VK_VERSION_MAJOR(version);
@@ -44,6 +37,95 @@ std::string lowercase(std::string value) {
         }
     );
     return value;
+}
+
+std::string compactAlphanumeric(const std::string& value) {
+    std::string result;
+    result.reserve(value.size());
+
+    for (const unsigned char character : value) {
+        if (std::isalnum(character)) {
+            result += static_cast<char>(std::tolower(character));
+        }
+    }
+    return result;
+}
+
+std::vector<VkLayerProperties> instanceLayers() {
+    std::uint32_t count = 0;
+    checkVk(
+        vkEnumerateInstanceLayerProperties(&count, nullptr),
+        "vkEnumerateInstanceLayerProperties(count)"
+    );
+
+    std::vector<VkLayerProperties> layers(count);
+    if (count > 0U) {
+        checkVk(
+            vkEnumerateInstanceLayerProperties(&count, layers.data()),
+            "vkEnumerateInstanceLayerProperties(list)"
+        );
+        layers.resize(count);
+    }
+    return layers;
+}
+
+std::vector<VkExtensionProperties> instanceExtensions() {
+    std::uint32_t count = 0;
+    checkVk(
+        vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr),
+        "vkEnumerateInstanceExtensionProperties(count)"
+    );
+
+    std::vector<VkExtensionProperties> extensions(count);
+    if (count > 0U) {
+        checkVk(
+            vkEnumerateInstanceExtensionProperties(
+                nullptr, &count, extensions.data()
+            ),
+            "vkEnumerateInstanceExtensionProperties(list)"
+        );
+        extensions.resize(count);
+    }
+    return extensions;
+}
+
+bool hasLayer(
+    const std::vector<VkLayerProperties>& layers,
+    const char* layerName
+) {
+    return std::any_of(
+        layers.begin(),
+        layers.end(),
+        [layerName](const VkLayerProperties& layer) {
+            return std::string(layer.layerName) == layerName;
+        }
+    );
+}
+
+VKAPI_ATTR VkBool32 VKAPI_CALL debugMessageCallback(
+    const VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+    const VkDebugUtilsMessageTypeFlagsEXT messageTypes,
+    const VkDebugUtilsMessengerCallbackDataEXT* callbackData,
+    void* userData
+) {
+    (void)messageTypes;
+    (void)userData;
+
+    const char* label = "INFO";
+    if ((severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0U) {
+        label = "ERROR";
+    } else if (
+        (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) != 0U
+    ) {
+        label = "WARNING";
+    }
+
+    std::cerr << "[Vulkan " << label << "] "
+              << (callbackData != nullptr && callbackData->pMessage != nullptr
+                      ? callbackData->pMessage
+                      : "Debug callback received an empty message.")
+              << '\n';
+    return VK_FALSE;
 }
 
 bool isKnownSoftwareDeviceName(const std::string& name) {
@@ -187,7 +269,9 @@ int deviceScore(
     }
 
     const auto name = lowercase(properties.deviceName);
-    if (name.find("adreno 618") != std::string::npos) {
+    const auto compactName = compactAlphanumeric(properties.deviceName);
+    if (compactName.find("adreno618") != std::string::npos ||
+        compactName.find("adrenotm618") != std::string::npos) {
         score += 1000;
     } else if (name.find("adreno") != std::string::npos) {
         score += 200;
@@ -318,7 +402,8 @@ const char* deviceTypeString(const VkPhysicalDeviceType type) {
 
 } // namespace
 
-VulkanContext::VulkanContext() {
+VulkanContext::VulkanContext(const VulkanContextOptions& options)
+    : options_(options) {
     try {
         initialize();
     } catch (...) {
@@ -333,14 +418,58 @@ VulkanContext::~VulkanContext() {
 
 void VulkanContext::initialize() {
     const VkResult loaderResult = vkEnumerateInstanceVersion(&loaderVersion_);
-    if (loaderResult != VK_SUCCESS) {
+    if (loaderResult == VK_ERROR_INCOMPATIBLE_DRIVER) {
         loaderVersion_ = VK_API_VERSION_1_0;
+    } else {
+        checkVk(loaderResult, "vkEnumerateInstanceVersion");
     }
 
     if (!isAtLeastVulkan11(loaderVersion_)) {
         throw std::runtime_error(
-            "ACE v0.1 requires a Vulkan 1.1-capable loader."
+            "ACE requires a Vulkan 1.1-capable loader."
         );
+    }
+
+    const auto availableLayers = instanceLayers();
+    const auto availableExtensions = instanceExtensions();
+
+    diagnostics_.validationLayerAvailable = hasLayer(
+        availableLayers, "VK_LAYER_KHRONOS_validation"
+    );
+    diagnostics_.debugUtilsAvailable = hasExtension(
+        availableExtensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+    );
+
+    const bool validationRequested =
+        options_.enableValidation || options_.requireValidation;
+    if (options_.requireValidation &&
+        !diagnostics_.validationLayerAvailable) {
+        throw std::runtime_error(
+            "Validation was required, but VK_LAYER_KHRONOS_validation "
+            "is not installed or discoverable by the Vulkan loader."
+        );
+    }
+
+    diagnostics_.validationEnabled =
+        validationRequested && diagnostics_.validationLayerAvailable;
+    diagnostics_.debugUtilsEnabled =
+        options_.enableDebugUtils && diagnostics_.debugUtilsAvailable;
+
+    const char* validationLayerName = "VK_LAYER_KHRONOS_validation";
+    const char* debugExtensionName = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+
+    VkDebugUtilsMessengerCreateInfoEXT debugInfo{};
+    if (diagnostics_.debugUtilsEnabled) {
+        debugInfo.sType =
+            VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+        debugInfo.messageSeverity =
+            VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+            VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        debugInfo.messageType =
+            VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+            VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+            VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+        debugInfo.pfnUserCallback = debugMessageCallback;
     }
 
     VkApplicationInfo applicationInfo{};
@@ -357,7 +486,17 @@ void VulkanContext::initialize() {
 
     VkInstanceCreateInfo instanceInfo{};
     instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instanceInfo.pNext =
+        diagnostics_.debugUtilsEnabled ? &debugInfo : nullptr;
     instanceInfo.pApplicationInfo = &applicationInfo;
+    instanceInfo.enabledLayerCount =
+        diagnostics_.validationEnabled ? 1U : 0U;
+    instanceInfo.ppEnabledLayerNames =
+        diagnostics_.validationEnabled ? &validationLayerName : nullptr;
+    instanceInfo.enabledExtensionCount =
+        diagnostics_.debugUtilsEnabled ? 1U : 0U;
+    instanceInfo.ppEnabledExtensionNames =
+        diagnostics_.debugUtilsEnabled ? &debugExtensionName : nullptr;
 
     checkVk(
         vkCreateInstance(&instanceInfo, nullptr, &instance_),
@@ -365,6 +504,28 @@ void VulkanContext::initialize() {
     );
 
     instanceApiVersion_ = VK_API_VERSION_1_1;
+
+    if (diagnostics_.debugUtilsEnabled) {
+        const auto createDebugMessenger =
+            reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+                vkGetInstanceProcAddr(
+                    instance_, "vkCreateDebugUtilsMessengerEXT"
+                )
+            );
+        if (createDebugMessenger == nullptr) {
+            throw std::runtime_error(
+                "VK_EXT_debug_utils was enabled, but "
+                "vkCreateDebugUtilsMessengerEXT could not be loaded."
+            );
+        }
+
+        checkVk(
+            createDebugMessenger(
+                instance_, &debugInfo, nullptr, &debugMessenger_
+            ),
+            "vkCreateDebugUtilsMessengerEXT"
+        );
+    }
 
     const Candidate candidate = selectPhysicalDevice(instance_);
     physicalDevice_ = candidate.handle;
@@ -433,10 +594,29 @@ void VulkanContext::initialize() {
 
 void VulkanContext::shutdown() noexcept {
     if (device_ != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(device_);
+        const VkResult idleResult = vkDeviceWaitIdle(device_);
+        if (idleResult != VK_SUCCESS) {
+            std::cerr << "[ACE] vkDeviceWaitIdle during shutdown failed: "
+                      << vkResultName(idleResult) << " ("
+                      << static_cast<int>(idleResult) << ")\n";
+        }
         vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE;
         computeQueue_ = VK_NULL_HANDLE;
+    }
+
+    if (debugMessenger_ != VK_NULL_HANDLE &&
+        instance_ != VK_NULL_HANDLE) {
+        const auto destroyDebugMessenger =
+            reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+                vkGetInstanceProcAddr(
+                    instance_, "vkDestroyDebugUtilsMessengerEXT"
+                )
+            );
+        if (destroyDebugMessenger != nullptr) {
+            destroyDebugMessenger(instance_, debugMessenger_, nullptr);
+        }
+        debugMessenger_ = VK_NULL_HANDLE;
     }
 
     if (instance_ != VK_NULL_HANDLE) {
@@ -449,6 +629,10 @@ void VulkanContext::shutdown() noexcept {
 
 const DeviceInfo& VulkanContext::deviceInfo() const noexcept {
     return info_;
+}
+
+const RuntimeDiagnostics& VulkanContext::diagnostics() const noexcept {
+    return diagnostics_;
 }
 
 std::uint32_t VulkanContext::loaderVersion() const noexcept {
@@ -507,6 +691,17 @@ void printDeviceReport(
     } else {
         output << "Driver properties      : unavailable (extension/core version unsupported)\n";
     }
+
+    const auto& diagnostics = context.diagnostics();
+    output << "\n[Runtime diagnostics]\n"
+           << "Validation layer available: "
+           << (diagnostics.validationLayerAvailable ? "yes" : "no") << '\n'
+           << "Validation layer enabled  : "
+           << (diagnostics.validationEnabled ? "yes" : "no") << '\n'
+           << "Debug utils available     : "
+           << (diagnostics.debugUtilsAvailable ? "yes" : "no") << '\n'
+           << "Debug messenger enabled  : "
+           << (diagnostics.debugUtilsEnabled ? "yes" : "no") << '\n';
 
     output << "\n[Compute queue]\n"
            << "Family index            : " << info.computeQueue.familyIndex << '\n'
