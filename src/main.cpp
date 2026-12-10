@@ -20,13 +20,19 @@ void printUsage(const char* executable) {
 }
 
 bool containsAdreno618(const std::string& deviceName) {
-    std::string normalized = deviceName;
-    for (auto& character : normalized) {
-        character = static_cast<char>(
-            std::tolower(static_cast<unsigned char>(character))
-        );
+    // Ignore spaces and punctuation: Turnip reports
+    // "Turnip Adreno (TM) 618", not simply "Adreno 618".
+    std::string normalized;
+
+    for (const unsigned char character : deviceName) {
+        if (std::isalnum(character)) {
+            normalized += static_cast<char>(
+                std::tolower(character)
+            );
+        }
     }
-    return normalized.find("adreno 618") != std::string::npos;
+
+    return normalized.find("adreno618") != std::string::npos;
 }
 
 } // namespace
