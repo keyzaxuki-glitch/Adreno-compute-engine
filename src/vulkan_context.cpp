@@ -1,4 +1,5 @@
 #include "ace/vulkan_context.hpp"
+#include "ace/version.hpp"
 
 #include <algorithm>
 #include <cctype>
