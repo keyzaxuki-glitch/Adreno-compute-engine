@@ -308,7 +308,8 @@ void ComputePipeline::bindStorageBuffer(
     boundBindings_.insert(binding);
 }
 
-void ComputePipeline::dispatch(
+void ComputePipeline::recordDispatch(
+    const VkCommandBuffer commandBuffer,
     const std::uint32_t groupCountX,
     const std::uint32_t groupCountY,
     const std::uint32_t groupCountZ,
@@ -317,6 +318,9 @@ void ComputePipeline::dispatch(
 ) {
     if (context_ == nullptr || pipeline_ == VK_NULL_HANDLE) {
         throw std::logic_error("ComputePipeline is not initialized.");
+    }
+    if (commandBuffer == VK_NULL_HANDLE) {
+        throw std::invalid_argument("Command buffer must not be null.");
     }
     if (groupCountX == 0U || groupCountY == 0U || groupCountZ == 0U) {
         throw std::invalid_argument("Compute dispatch group counts must be nonzero.");
@@ -328,13 +332,11 @@ void ComputePipeline::dispatch(
         groupCountZ > limits.maxComputeWorkGroupCount[2]) {
         throw std::out_of_range("Compute dispatch exceeds device workgroup-count limits.");
     }
-
     if (boundBindings_.size() != storageBindings_.size()) {
         throw std::logic_error(
             "All storage-buffer descriptor bindings must be populated before dispatch."
         );
     }
-
     if (pushConstantBytes != pushConstantSize_) {
         throw std::invalid_argument(
             "Push-constant byte count must exactly match the pipeline layout."
@@ -344,66 +346,78 @@ void ComputePipeline::dispatch(
         throw std::invalid_argument("Push-constant data pointer must not be null.");
     }
 
-    const VkPipeline pipeline = pipeline_;
-    const VkPipelineLayout layout = pipelineLayout_;
-    const VkDescriptorSet descriptorSet = descriptorSet_;
-    const std::uint32_t pushBytes = pushConstantBytes;
+    // Publish CPU writes, transfer writes, and prior shader writes to this dispatch.
+    VkMemoryBarrier before{};
+    before.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    before.srcAccessMask =
+        VK_ACCESS_HOST_WRITE_BIT |
+        VK_ACCESS_TRANSFER_WRITE_BIT |
+        VK_ACCESS_SHADER_WRITE_BIT;
+    before.dstAccessMask =
+        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
 
-    context_->submitCommands([=](const VkCommandBuffer commandBuffer) {
-        // Publish CPU writes and prior transfer writes to shader invocations.
-        VkMemoryBarrier before{};
-        before.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        before.srcAccessMask =
-            VK_ACCESS_HOST_WRITE_BIT |
-            VK_ACCESS_TRANSFER_WRITE_BIT |
-            VK_ACCESS_SHADER_WRITE_BIT;
-        before.dstAccessMask =
-            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-
-        vkCmdPipelineBarrier(
-            commandBuffer,
-            VK_PIPELINE_STAGE_HOST_BIT |
-                VK_PIPELINE_STAGE_TRANSFER_BIT |
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(
+        commandBuffer,
+        VK_PIPELINE_STAGE_HOST_BIT |
+            VK_PIPELINE_STAGE_TRANSFER_BIT |
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            0,
-            1, &before,
-            0, nullptr,
-            0, nullptr
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,
+        1, &before,
+        0, nullptr,
+        0, nullptr
+    );
+
+    vkCmdBindPipeline(
+        commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_
+    );
+    vkCmdBindDescriptorSets(
+        commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+        pipelineLayout_, 0, 1, &descriptorSet_, 0, nullptr
+    );
+
+    if (pushConstantBytes > 0U) {
+        vkCmdPushConstants(
+            commandBuffer, pipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
+            0, pushConstantBytes, pushConstants
         );
+    }
 
-        vkCmdBindPipeline(
-            commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline
-        );
-        vkCmdBindDescriptorSets(
-            commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-            layout, 0, 1, &descriptorSet, 0, nullptr
-        );
+    vkCmdDispatch(commandBuffer, groupCountX, groupCountY, groupCountZ);
 
-        if (pushBytes > 0U) {
-            vkCmdPushConstants(
-                commandBuffer, layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                0, pushBytes, pushConstants
-            );
-        }
+    // Publish shader writes to subsequent host reads and transfer operations.
+    VkMemoryBarrier after{};
+    after.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    after.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    after.dstAccessMask =
+        VK_ACCESS_HOST_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
 
-        vkCmdDispatch(commandBuffer, groupCountX, groupCountY, groupCountZ);
+    vkCmdPipelineBarrier(
+        commandBuffer,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        1, &after,
+        0, nullptr,
+        0, nullptr
+    );
+}
 
-        // Make compute shader writes visible to host reads and later transfers.
-        VkMemoryBarrier after{};
-        after.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        after.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        after.dstAccessMask =
-            VK_ACCESS_HOST_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+void ComputePipeline::dispatch(
+    const std::uint32_t groupCountX,
+    const std::uint32_t groupCountY,
+    const std::uint32_t groupCountZ,
+    const void* pushConstants,
+    const std::uint32_t pushConstantBytes
+) {
+    if (context_ == nullptr) {
+        throw std::logic_error("ComputePipeline is not initialized.");
+    }
 
-        vkCmdPipelineBarrier(
-            commandBuffer,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-            0,
-            1, &after,
-            0, nullptr,
-            0, nullptr
+    context_->submitCommands([&](const VkCommandBuffer commandBuffer) {
+        recordDispatch(
+            commandBuffer, groupCountX, groupCountY, groupCountZ,
+            pushConstants, pushConstantBytes
         );
     });
 }
