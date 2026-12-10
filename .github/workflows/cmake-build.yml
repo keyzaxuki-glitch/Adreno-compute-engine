@@ -13,10 +13,10 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install Vulkan development headers and build tools
+      - name: Install Vulkan development headers and shader compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --yes cmake ninja-build libvulkan-dev
+          sudo apt-get install --yes cmake ninja-build libvulkan-dev glslang-tools
 
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
