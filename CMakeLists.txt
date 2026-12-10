@@ -8,7 +8,7 @@ project(AdrenoComputeEngine
 
 option(ACE_BUILD_DEVICE_INFO "Build the Vulkan device information utility" ON)
 option(ACE_BUILD_BUFFER_TEST "Build the staged GPU buffer-copy test" ON)
-option(ACE_BUILD_COMPUTE_TEST "Build the SPIR-V vector-add compute test" ON)
+option(ACE_BUILD_COMPUTE_TEST "Build the SPIR-V vector-add compute test and benchmark" ON)
 
 find_package(Vulkan 1.1 REQUIRED)
 
@@ -26,6 +26,7 @@ add_library(ace_core
     src/vulkan_context.cpp
     src/buffer.cpp
     src/compute_pipeline.cpp
+    src/profiler.cpp
 )
 
 target_include_directories(ace_core
@@ -73,6 +74,13 @@ if(ACE_BUILD_COMPUTE_TEST)
     target_compile_definitions(ace-vector-add-test PRIVATE
         ACE_VECTOR_ADD_SPIRV_PATH="${ACE_VECTOR_ADD_SPIRV}"
     )
+
+    add_executable(ace-vector-add-bench benchmarks/vector_add_bench.cpp)
+    add_dependencies(ace-vector-add-bench ace-shaders)
+    target_link_libraries(ace-vector-add-bench PRIVATE ace_core ace_options)
+    target_compile_definitions(ace-vector-add-bench PRIVATE
+        ACE_VECTOR_ADD_SPIRV_PATH="${ACE_VECTOR_ADD_SPIRV}"
+    )
 endif()
 
 include(GNUInstallDirs)
@@ -93,7 +101,8 @@ if(ACE_BUILD_BUFFER_TEST)
 endif()
 
 if(ACE_BUILD_COMPUTE_TEST)
-    install(TARGETS ace-vector-add-test RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(TARGETS ace-vector-add-test ace-vector-add-bench
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES "${ACE_VECTOR_ADD_SPIRV}"
             DESTINATION ${CMAKE_INSTALL_DATADIR}/ace/shaders)
 endif()
