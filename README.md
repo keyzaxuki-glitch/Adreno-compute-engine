@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P3 memory subsystem in progress — v0.1.0**
+> **Project status: P6 GPU profiler implementation in progress — v0.1.0**
 >
-> The repository contains a headless Vulkan runtime and the first RAII buffer implementation. The buffer layer selects compatible memory types, supports mapped CPU reads/writes, and handles non-coherent flush/invalidate ranges. The buffer round-trip test is now available; target execution on Joyeuse is pending. No compute shader or GPU copy submission is included yet.
+> P1–P5 have working target coverage on Joyeuse: device initialization, buffer round trips, staged GPU copies, and a device-local SPIR-V vector-add dispatch. P6 adds Vulkan timestamp queries and CPU submission/wait timing, plus a repeatable vector-add benchmark. Profiler/benchmark target execution on Joyeuse is the next validation step.
 
 ## 1. Project overview
 
@@ -106,7 +106,7 @@ The P1 build environment on the current Joyeuse target has been inspected. The r
 - `vulkan-headers` and `vulkan-loader-dev`.
 - Runtime `vulkan-loader` and `mesa-vulkan-freedreno` (Mesa Turnip).
 
-`glslangValidator`, `glslc`, and SPIR-V Tools are also installed, but P1 does not compile or load shaders yet; they will be used when the shader/pipeline milestone begins. Vulkan validation layers were not detected in the target report and are optional for this bootstrap.
+`glslangValidator` is required to compile the vector-add GLSL shader into Vulkan 1.1 SPIR-V during the build. `glslc` and SPIR-V Tools are optional. Vulkan validation layers were not detected in the target report and remain optional.
 
 ### 3.3 Vulkan version policy
 
@@ -217,23 +217,34 @@ The first kernels should be intentionally simple. Optimized variants must be sel
 
 ## 5. Current source tree
 
-The following files are implemented in the P1 bootstrap:
-
     Adreno-compute-engine/
-    ├── README.md
     ├── CMakeLists.txt
-    ├── .gitignore
-    ├── include/
-    │   └── ace/
-    │       ├── version.hpp
-    │       └── vulkan_context.hpp
+    ├── README.md
+    ├── include/ace/
+    │   ├── version.hpp
+    │   ├── error.hpp
+    │   ├── vulkan_context.hpp
+    │   ├── buffer.hpp
+    │   ├── compute_pipeline.hpp
+    │   └── profiler.hpp
     ├── src/
     │   ├── main.cpp
-    │   └── vulkan_context.cpp
-    └── scripts/
-        └── collect-env.sh
-
-Buffer, shader, pipeline, command, profiler, test, and benchmark modules remain planned milestones. They will be added when their implementation begins; no empty placeholder modules are created.
+    │   ├── error.cpp
+    │   ├── vulkan_context.cpp
+    │   ├── buffer.cpp
+    │   ├── compute_pipeline.cpp
+    │   └── profiler.cpp
+    ├── shaders/
+    │   └── vector_add.comp
+    ├── tests/
+    │   ├── buffer_roundtrip.cpp
+    │   └── vector_add.cpp
+    ├── benchmarks/
+    │   └── vector_add_bench.cpp
+    ├── scripts/
+    │   └── collect-env.sh
+    └── .github/workflows/
+        └── cmake-build.yml
 
 ## 6. Core subsystem design
 
@@ -692,29 +703,27 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 
 ## 17. Current status
 
-- [x] Repository created.
-- [x] Initial design and architecture documented.
-- [x] P1 CMake bootstrap and Vulkan device-discovery source committed.
-- [x] P1 device initialization and strict Adreno 618 selection validated on Joyeuse.
-- [x] Structured Vulkan error type with operation and `VkResult` context.
-- [x] Optional `VK_LAYER_KHRONOS_validation` and `VK_EXT_debug_utils` integration.
-- [x] Host-side CMake build workflow added.
-- [x] P2 target smoke test: Adreno 618 selection, logical-device creation, and debug-utils messenger activation.
-- [ ] P2 failure-path and validation-layer verification (validation layer was unavailable on the target).
-- [x] P3 initial RAII buffer, memory-type selection, mapped write/read, and non-coherent flush/invalidate implementation committed.
+- [x] Repository created and architecture documented.
+- [x] P1 Vulkan bootstrap, device discovery, and strict Adreno 618 selection validated on Joyeuse.
+- [x] P2 structured Vulkan errors, optional validation/debug-utils integration, and host CI build.
+- [ ] P2 failure-path and validation-layer verification (validation layer unavailable on the target).
+- [x] P3 RAII buffers, memory-type selection, mapped access, and non-coherent flush/invalidate implementation.
 - [x] P3 host-visible buffer round-trip verified on Joyeuse / Adreno 618.
-- [x] P3 synchronous GPU buffer-copy path, command pool, barriers, fence wait, and repeated round-trip test committed.
-- [x] P3 staged GPU buffer-copy test passed on Joyeuse / Adreno 618.
-- [ ] P3 non-coherent readback and repeated resource-lifetime validation.
-- [x] P4 initial SPIR-V loader, storage descriptors, compute pipeline, push constants, and synchronous dispatch committed.
-- [ ] P4 vector-add GPU test on Joyeuse.
-- [ ] Compute pipeline and first shader.
-- [ ] Profiler and benchmark harness.
-- [ ] Adreno 618 kernel optimization.
+- [x] P3 staged GPU buffer-copy path, barriers, fence wait, and repeated round-trip verified on Joyeuse.
+- [ ] P3 non-coherent readback and extended resource-lifetime validation.
+- [x] P4 SPIR-V loader, storage descriptors, compute pipeline, push constants, and dispatch.
+- [x] P4 device-local vector-add GPU test passed on Joyeuse / Adreno 618 (10,003 elements, three iterations, exact CPU-reference match).
+- [x] P5 repeated dispatch/readback synchronization path verified by the vector-add test.
+- [x] P6 GPU timestamp query and CPU submit/wait profiler implementation committed.
+- [x] P6 vector-add benchmark harness with warm-up, repeated samples, and timing-scope labels committed.
+- [ ] P6 profiler and benchmark execution verified on Joyeuse.
+- [ ] P7 copy/reduction/matrix-multiplication kernel suite.
+- [ ] P8 Adreno 618 tuning based on measured results.
+- [ ] P9 stable reusable public API and external example integration.
 
-**Current phase: P4 — SPIR-V compute pipeline and vector-add validation.**
+**Current phase: P6 — GPU profiler validation.**
 
-P1 device initialization and strict Adreno 618 selection were confirmed on Joyeuse. P2's normal initialization path and debug-utils messenger were smoke-tested there; validation-layer availability and P2 failure-path checks remain open. P3 now has confirmed Joyeuse host-mapped buffer and staged GPU-copy round trips. P4 adds runtime SPIR-V loading with magic/size checks, a storage-buffer descriptor set, compute pipeline/layout creation, push constants, dispatch-limit checks, and synchronous command submission with host/transfer-to-compute and compute-to-host/transfer barriers. The initial vector-add shader and CPU-reference test use 10,003 elements to exercise a non-multiple workgroup tail. CI compilation is required; GPU execution on Joyeuse remains pending.
+P1–P5 have target smoke-test coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
 
 ## P3 buffer and GPU-copy smoke test
 
@@ -751,6 +760,24 @@ cmake --build build --parallel 4
 
 This compute test exercises device-local storage memory and explicit staging transfers. The dispatch helper makes host and transfer writes visible to compute shaders, then makes shader writes visible to host reads and later transfers. The test must run on the real Adreno 618 target; host CI only compiles the code and shader.
 
+
+## P6 GPU profiler and vector-add benchmark
+
+The profiler records two Vulkan timestamp queries around a caller-provided command sequence when the selected compute queue reports nonzero `timestampValidBits`. Timestamp deltas are converted to nanoseconds using `timestampPeriod`, with wraparound masked to the valid bit width. When timestamp queries are unavailable, the profiler still reports CPU submission/wait time and marks GPU timing unavailable.
+
+The vector-add benchmark uses device-local storage buffers with host-visible staging, three warm-up iterations, and twelve measured iterations. It reports average, median, minimum, and maximum for upload, GPU command interval, CPU submit + wait, readback, and end-to-end latency. The GPU interval includes the recorded barriers, pipeline/descriptor binding, and dispatch; it is not shader-instruction-only time. End-to-end includes upload, GPU execution, and readback, excluding CPU validation.
+
+Build and run on Joyeuse:
+
+```sh
+git pull --ff-only origin main
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 4
+./build/ace-vector-add-test
+./build/ace-vector-add-bench
+```
+
+The benchmark's correctness check runs on every iteration. Compare results only with the same element count, timing scope, driver, and thermal conditions.
 
 ## Environment diagnostic script
 
