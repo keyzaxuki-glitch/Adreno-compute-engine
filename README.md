@@ -704,15 +704,17 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P3 initial RAII buffer, memory-type selection, mapped write/read, and non-coherent flush/invalidate implementation committed.
 - [x] P3 host-visible buffer round-trip verified on Joyeuse / Adreno 618.
 - [x] P3 synchronous GPU buffer-copy path, command pool, barriers, fence wait, and repeated round-trip test committed.
-- [ ] P3 GPU buffer-copy test on Joyeuse.
+- [x] P3 staged GPU buffer-copy test passed on Joyeuse / Adreno 618.
 - [ ] P3 non-coherent readback and repeated resource-lifetime validation.
+- [x] P4 initial SPIR-V loader, storage descriptors, compute pipeline, push constants, and synchronous dispatch committed.
+- [ ] P4 vector-add GPU test on Joyeuse.
 - [ ] Compute pipeline and first shader.
 - [ ] Profiler and benchmark harness.
 - [ ] Adreno 618 kernel optimization.
 
-**Current phase: P3 — Buffer, staging transfer, and synchronous copy validation.**
+**Current phase: P4 — SPIR-V compute pipeline and vector-add validation.**
 
-P1 device initialization and strict Adreno 618 selection were confirmed on Joyeuse. P2's normal initialization path and debug-utils messenger were also smoke-tested there; the validation layer was unavailable, and P2 failure-path verification remains open. P3 provides a move-only `ace::Buffer`, compatible memory-type selection, mapped host reads/writes, and atom-size-aligned non-coherent flush/invalidate operations. The host-visible round-trip test has passed on Joyeuse. The next P3 increment adds synchronous GPU buffer copies through a context-owned command pool, explicit source/destination buffer barriers, queue serialization, and fence-based completion. A repeated staging → device-local → readback test is committed; its target execution remains pending.
+P1 device initialization and strict Adreno 618 selection were confirmed on Joyeuse. P2's normal initialization path and debug-utils messenger were smoke-tested there; validation-layer availability and P2 failure-path checks remain open. P3 now has confirmed Joyeuse host-mapped buffer and staged GPU-copy round trips. P4 adds runtime SPIR-V loading with magic/size checks, a storage-buffer descriptor set, compute pipeline/layout creation, push constants, dispatch-limit checks, and synchronous command submission with host/transfer-to-compute and compute-to-host/transfer barriers. The initial vector-add shader and CPU-reference test use 10,003 elements to exercise a non-multiple workgroup tail. CI compilation is required; GPU execution on Joyeuse remains pending.
 
 ## P3 buffer and GPU-copy smoke test
 
@@ -733,6 +735,22 @@ Run the staged GPU buffer-copy test:
 The test creates three buffers: host-visible upload, device-local storage, and host-visible readback. It copies 4096 `uint32_t` values through the GPU transfer path, reads them back, and validates three consecutive rounds. It also reports the selected memory types and host/device memory properties.
 
 `Buffer::copyTo()` is synchronous in this milestone: it records a one-time command buffer, inserts the caller-declared source and destination buffer barriers, submits to the selected compute queue, and waits on a fence. Queue and command-pool operations are serialized per `VulkanContext`. The context must outlive its buffers. For later compute-to-transfer copies, pass the actual source stage/access; the default is intended for host-written source data.
+
+## P4 vector-add compute smoke test
+
+The P4 target compiles `shaders/vector_add.comp` into Vulkan 1.1 SPIR-V with `glslangValidator` during the CMake build. The test creates three host-visible storage buffers, binds them at descriptor bindings 0–2, pushes the element count, dispatches 64-thread workgroups, and verifies every `uint32_t` against a CPU reference. Its 10,003-element workload includes a partial final workgroup. Three dispatch/readback iterations exercise repeated use of the pipeline and buffers.
+
+Build requirements now include `glslangValidator` (Alpine package commonly provided by the `glslang` package):
+
+```sh
+git pull --ff-only origin main
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 4
+./build/ace-vector-add-test
+```
+
+This first compute test uses host-visible storage memory to focus on pipeline, descriptors, shader dispatch, barriers, and correctness. Device-local staging integration for compute input/output is a subsequent increment. The test must run on the real Adreno 618 target; host CI only compiles the code and shader.
+
 
 ## Environment diagnostic script
 
