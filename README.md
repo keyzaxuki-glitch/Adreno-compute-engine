@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P2 runtime hardening in progress — v0.1.0**
+> **Project status: P3 memory subsystem in progress — v0.1.0**
 >
-> The repository now contains a CMake project and a headless Vulkan device-information executable. It creates a Vulkan instance and logical device, selects a hardware GPU with a compute queue, and reports device, queue, memory, and compute limits. The bootstrap has been built and run on Joyeuse. The Turnip device name is normalized when checking the Adreno 618 target. No compute shader or kernel dispatch is included yet.
+> The repository contains a headless Vulkan runtime and the first RAII buffer implementation. The buffer layer selects compatible memory types, supports mapped CPU reads/writes, and handles non-coherent flush/invalidate ranges. The buffer round-trip test is now available; target execution on Joyeuse is pending. No compute shader or GPU copy submission is included yet.
 
 ## 1. Project overview
 
@@ -699,16 +699,39 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] Structured Vulkan error type with operation and `VkResult` context.
 - [x] Optional `VK_LAYER_KHRONOS_validation` and `VK_EXT_debug_utils` integration.
 - [x] Host-side CMake build workflow added.
-- [ ] P2 target build, validation-layer run, and failure/shutdown-path verification.
-- [ ] Buffer and memory subsystem.
+- [x] P2 target smoke test: Adreno 618 selection, logical-device creation, and debug-utils messenger activation.
+- [ ] P2 failure-path and validation-layer verification (validation layer was unavailable on the target).
+- [x] P3 initial RAII buffer, memory-type selection, mapped write/read, and non-coherent flush/invalidate implementation committed.
+- [ ] P3 Joyeuse build and buffer round-trip test.
+- [ ] P3 GPU staging transfers and command-buffer synchronization.
 - [ ] Compute pipeline and first shader.
 - [ ] Profiler and benchmark harness.
 - [ ] Adreno 618 kernel optimization.
 
-**Current phase: P2 — Runtime hardening; target verification pending.**
+**Current phase: P3 — Buffer and memory foundation; target verification pending.**
 
-P1 device initialization and strict Adreno 618 selection were confirmed on Joyeuse. P2 adds a reusable `VulkanError`, optional validation-layer enablement, an optional debug-utils messenger, and matching Adreno 618 name normalization in the device-selection score. Run the new build on Joyeuse before considering P2 complete. Validation remains opt-in because the validation layer was not present in the earlier target environment report. No compute-kernel optimization should begin before P2/P3 correctness foundations are in place.
+P1 device initialization and strict Adreno 618 selection were confirmed on Joyeuse. P2's normal initialization path and debug-utils messenger were also smoke-tested there; the validation layer was unavailable, and P2 failure-path verification remains open. P3 now adds a move-only RAII `ace::Buffer`, compatible memory-type selection using required/preferred flags, host-visible mapped reads/writes, and atom-size-aligned non-coherent flush/invalidate operations. Each buffer currently owns one Vulkan allocation. The new `ace-buffer-test` checks a 4096-element CPU write/read round trip. This is not yet a GPU copy test: staging transfers, command buffers, and explicit GPU synchronization remain subsequent work.
 
+
+## P3 buffer smoke test
+
+Build both utilities on Joyeuse:
+
+```sh
+git pull --ff-only origin main
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 4
+```
+
+Run the host-visible buffer round-trip test:
+
+```sh
+./build/ace-buffer-test
+```
+
+The test creates a storage/transfer-capable Vulkan buffer backed by host-visible memory, writes 4096 `uint32_t` values, reads them back, and compares every value. It reports the selected memory type and whether the allocation is coherent/cached. The buffer API requires its `VulkanContext` to outlive it. Non-coherent memory ranges are aligned using the device's `nonCoherentAtomSize`.
+
+This test validates allocation, mapping, host writes/reads, and CPU-visible data integrity only. It does not submit a GPU copy or compute command.
 
 ## Environment diagnostic script
 
