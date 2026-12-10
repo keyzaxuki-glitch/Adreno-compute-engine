@@ -53,6 +53,12 @@ Buffer::Buffer(
     if (context.device() == VK_NULL_HANDLE) {
         throw std::invalid_argument("VulkanContext has no logical device.");
     }
+    if ((usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) != 0U &&
+        size > context.deviceInfo().properties.limits.maxStorageBufferRange) {
+        throw std::out_of_range(
+            "Storage buffer size exceeds maxStorageBufferRange."
+        );
+    }
 
     VkBufferCreateInfo bufferInfo{};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
