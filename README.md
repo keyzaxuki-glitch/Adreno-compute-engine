@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: Design specification**
+> **Project status: P1 bootstrap source implemented — v0.1.0**
 >
-> This repository is currently at the documentation and architecture stage. This document defines the proposed scope, architecture, API direction, milestones, and acceptance criteria. It does not claim that the runtime, kernels, or benchmarks have been implemented.
+> The repository now contains a CMake project and a headless Vulkan device-information executable. It creates a Vulkan instance and logical device, selects a hardware GPU with a compute queue, and reports device, queue, memory, and compute limits. The source is committed; successful build and runtime validation on Joyeuse are still pending. No compute shader or kernel dispatch is included yet.
 
 ## 1. Project overview
 
@@ -99,17 +99,14 @@ The device name, vendor/device identifiers, API version, driver information, que
 
 ### 3.2 Build-time dependencies
 
-The planned build environment requires:
+The P1 build environment on the current Joyeuse target has been inspected. The required build components are already installed:
 
-- A C++17 compiler.
-- CMake.
-- Ninja or another supported CMake generator.
-- Vulkan headers.
-- Vulkan loader development files.
-- glslangValidator for compiling GLSL compute shaders to SPIR-V.
-- Vulkan validation layers for development when available.
+- GCC/G++ 15.2.0 or another C++17 compiler.
+- CMake 4.2.3 and Ninja 1.9.
+- `vulkan-headers` and `vulkan-loader-dev`.
+- Runtime `vulkan-loader` and `mesa-vulkan-freedreno` (Mesa Turnip).
 
-Exact Alpine package names and minimum versions will be documented after checking the target repositories and validating the first build on the device. Runtime deployment should not require the shader compiler when precompiled SPIR-V files are shipped.
+`glslangValidator`, `glslc`, and SPIR-V Tools are also installed, but P1 does not compile or load shaders yet; they will be used when the shader/pipeline milestone begins. Vulkan validation layers were not detected in the target report and are optional for this bootstrap.
 
 ### 3.3 Vulkan version policy
 
@@ -220,11 +217,21 @@ The first kernels should be intentionally simple. Optimized variants must be sel
 
 ## 5. Proposed source tree
 
-The following is the intended structure. It is a design target, not a claim that these files already exist.
+The following tree shows the current P1 files alongside planned areas. Only the listed P1 files are implemented; future modules will be added when their milestones begin.
 
     Adreno-compute-engine/
     ├── README.md
     ├── CMakeLists.txt
+    ├── .gitignore
+    ├── include/
+    │   └── ace/
+    │       ├── version.hpp
+    │       └── vulkan_context.hpp
+    ├── src/
+    │   ├── main.cpp
+    │   └── vulkan_context.cpp
+    ├── scripts/
+    │   └── collect-env.sh
     ├── cmake/
     │   └── FindVulkanTools.cmake
     ├── include/
@@ -634,14 +641,21 @@ A milestone is complete only when its acceptance criteria pass. Do not skip corr
 
 ## 13. Build and run workflow
 
-The exact commands will be finalized when the P1 build files are committed. The intended workflow is:
+The P1 CMake project is now committed. For an existing clone, update it and build with:
 
-    git clone https://github.com/keyzaxuki-glitch/Adreno-compute-engine.git
-    cd Adreno-compute-engine
-
-    # Planned after the CMake project is implemented:
+    git pull --ff-only origin main
     cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-    cmake --build build
+    cmake --build build --parallel 4
+
+Run the headless device report:
+
+    ./build/ace-device-info
+
+For a strict Joyeuse target check (fail unless the selected GPU name contains Adreno 618):
+
+    ./build/ace-device-info --require-adreno-618
+
+The utility does not create a surface or use a display. It excludes CPU/software Vulkan devices, prefers Adreno 618 when present, and prints the actual selected physical device.
 
 Before building or running on the target, verify that:
 
@@ -715,16 +729,16 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 
 - [x] Repository created.
 - [x] Initial design and architecture documented.
-- [ ] CMake bootstrap.
-- [ ] Vulkan device discovery.
+- [x] P1 CMake bootstrap and Vulkan device-discovery source committed.
+- [ ] Build and runtime validation on Joyeuse.
 - [ ] Buffer and memory subsystem.
 - [ ] Compute pipeline and first shader.
 - [ ] Profiler and benchmark harness.
 - [ ] Adreno 618 kernel optimization.
 
-**Current phase: P0 — Design specification.**
+**Current phase: P1 — Bootstrap implemented; target validation pending.**
 
-The next engineering task is P1: create the smallest CMake project that initializes Vulkan, selects the Adreno 618 compute device, and prints a capability report. No compute-kernel optimization should begin before that diagnostic path works reliably.
+P1 source now creates a Vulkan instance and logical device, selects a hardware physical device with a compute-capable queue, and prints the device/driver, queue, memory, and compute-limit report. P1 is not considered accepted until it builds and runs successfully on Joyeuse with `--require-adreno-618`. No compute-kernel optimization should begin before that diagnostic path is verified.
 
 
 ## Environment diagnostic script
