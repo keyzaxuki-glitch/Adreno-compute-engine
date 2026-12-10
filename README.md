@@ -2,7 +2,7 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P1 bootstrap source implemented — v0.1.0**
+> **Project status: P2 runtime hardening in progress — v0.1.0**
 >
 > The repository now contains a CMake project and a headless Vulkan device-information executable. It creates a Vulkan instance and logical device, selects a hardware GPU with a compute queue, and reports device, queue, memory, and compute limits. The bootstrap has been built and run on Joyeuse. The Turnip device name is normalized when checking the Adreno 618 target. No compute shader or kernel dispatch is included yet.
 
