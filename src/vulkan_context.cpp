@@ -670,37 +670,29 @@ VkPhysicalDevice VulkanContext::physicalDevice() const noexcept {
     return physicalDevice_;
 }
 
-void VulkanContext::copyBuffer(
-    const VkBuffer source,
-    const VkBuffer destination,
-    const VkBufferCopy& region,
-    const VkPipelineStageFlags sourceStage,
-    const VkAccessFlags sourceAccess,
-    const VkPipelineStageFlags destinationStage,
-    const VkAccessFlags destinationAccess
+void VulkanContext::submitCommands(
+    const std::function<void(VkCommandBuffer)>& record
 ) {
     if (device_ == VK_NULL_HANDLE || commandPool_ == VK_NULL_HANDLE ||
         computeQueue_ == VK_NULL_HANDLE) {
         throw std::logic_error("VulkanContext is not ready for command submission.");
     }
-    if (source == VK_NULL_HANDLE || destination == VK_NULL_HANDLE) {
-        throw std::invalid_argument("Buffer copy handles must not be null.");
-    }
-    if (region.size == 0U) {
-        return;
-    }
-    if (sourceStage == 0U || destinationStage == 0U) {
-        throw std::invalid_argument("Buffer copy pipeline stages must not be zero.");
+    if (!record) {
+        throw std::invalid_argument("Command recording callback must not be empty.");
     }
 
-    // VkCommandPool and VkQueue require external synchronization. Serialize
-    // allocation, recording, submission, waiting, and release on this context.
+    // Vulkan requires external synchronization for command-pool and queue use.
     std::lock_guard<std::mutex> lock(queueMutex_);
 
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
+    bool submitted = false;
 
     const auto cleanup = [&]() noexcept {
+        if (submitted) {
+            (void)vkDeviceWaitIdle(device_);
+            submitted = false;
+        }
         if (fence != VK_NULL_HANDLE) {
             vkDestroyFence(device_, fence, nullptr);
             fence = VK_NULL_HANDLE;
@@ -726,11 +718,66 @@ void VulkanContext::copyBuffer(
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        checkVk(
-            vkBeginCommandBuffer(commandBuffer, &beginInfo),
-            "vkBeginCommandBuffer"
-        );
+        checkVk(vkBeginCommandBuffer(commandBuffer, &beginInfo),
+                "vkBeginCommandBuffer");
 
+        record(commandBuffer);
+
+        checkVk(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
+
+        VkFenceCreateInfo fenceInfo{};
+        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        checkVk(vkCreateFence(device_, &fenceInfo, nullptr, &fence),
+                "vkCreateFence");
+
+        VkSubmitInfo submitInfo{};
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &commandBuffer;
+
+        checkVk(vkQueueSubmit(computeQueue_, 1, &submitInfo, fence),
+                "vkQueueSubmit");
+        submitted = true;
+
+        checkVk(
+            vkWaitForFences(
+                device_, 1, &fence, VK_TRUE,
+                std::numeric_limits<std::uint64_t>::max()
+            ),
+            "vkWaitForFences"
+        );
+        submitted = false;
+    } catch (...) {
+        cleanup();
+        throw;
+    }
+
+    cleanup();
+}
+
+void VulkanContext::copyBuffer(
+    const VkBuffer source,
+    const VkBuffer destination,
+    const VkBufferCopy& region,
+    const VkPipelineStageFlags sourceStage,
+    const VkAccessFlags sourceAccess,
+    const VkPipelineStageFlags destinationStage,
+    const VkAccessFlags destinationAccess
+) {
+    if (source == VK_NULL_HANDLE || destination == VK_NULL_HANDLE) {
+        throw std::invalid_argument("Buffer copy handles must not be null.");
+    }
+    if (source == destination) {
+        throw std::invalid_argument("Buffer copy source and destination must differ.");
+    }
+    if (region.size == 0U) {
+        return;
+    }
+    if (sourceStage == 0U || destinationStage == 0U) {
+        throw std::invalid_argument("Buffer copy pipeline stages must not be zero.");
+    }
+
+    submitCommands([=](const VkCommandBuffer commandBuffer) {
         VkBufferMemoryBarrier sourceBarrier{};
         sourceBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         sourceBarrier.srcAccessMask = sourceAccess;
@@ -772,37 +819,7 @@ void VulkanContext::copyBuffer(
             1, &destinationBarrier,
             0, nullptr
         );
-
-        checkVk(
-            vkEndCommandBuffer(commandBuffer),
-            "vkEndCommandBuffer"
-        );
-
-        VkFenceCreateInfo fenceInfo{};
-        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        checkVk(vkCreateFence(device_, &fenceInfo, nullptr, &fence),
-                "vkCreateFence");
-
-        VkSubmitInfo submitInfo{};
-        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers = &commandBuffer;
-
-        checkVk(vkQueueSubmit(computeQueue_, 1, &submitInfo, fence),
-                "vkQueueSubmit(buffer copy)");
-        checkVk(
-            vkWaitForFences(
-                device_, 1, &fence, VK_TRUE,
-                std::numeric_limits<std::uint64_t>::max()
-            ),
-            "vkWaitForFences(buffer copy)"
-        );
-    } catch (...) {
-        cleanup();
-        throw;
-    }
-
-    cleanup();
+    });
 }
 
 std::string vulkanVersionString(const std::uint32_t version) {
