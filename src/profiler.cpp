@@ -83,10 +83,6 @@ ProfileResult GpuProfiler::measure(
         context_->submitCommands(record);
     }
 
-    const auto cpuEnd = std::chrono::steady_clock::now();
-    result.cpuSubmitAndWaitNanoseconds =
-        std::chrono::duration<double, std::nano>(cpuEnd - cpuStart).count();
-
     if (result.gpuTimestampsAvailable) {
         std::uint64_t timestamps[2] = {0, 0};
         checkVk(
@@ -106,6 +102,10 @@ ProfileResult GpuProfiler::measure(
         result.gpuNanoseconds =
             static_cast<double>(delta) * timestampPeriodNanoseconds_;
     }
+
+    const auto cpuEnd = std::chrono::steady_clock::now();
+    result.cpuSubmitAndWaitNanoseconds =
+        std::chrono::duration<double, std::nano>(cpuEnd - cpuStart).count();
 
     return result;
 }
