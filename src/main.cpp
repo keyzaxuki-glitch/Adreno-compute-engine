@@ -1,6 +1,7 @@
 #include "ace/version.hpp"
 #include "ace/vulkan_context.hpp"
 
+#include <cctype>
 #include <exception>
 #include <iostream>
 #include <string>
