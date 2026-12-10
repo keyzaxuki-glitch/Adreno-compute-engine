@@ -215,9 +215,9 @@ Kernels are independent compute workloads. Each kernel defines:
 
 The first kernels should be intentionally simple. Optimized variants must be selectable and benchmarkable against a reference implementation.
 
-## 5. Proposed source tree
+## 5. Current source tree
 
-The following tree shows the current P1 files alongside planned areas. Only the listed P1 files are implemented; future modules will be added when their milestones begin.
+The following files are implemented in the P1 bootstrap:
 
     Adreno-compute-engine/
     ├── README.md
@@ -230,55 +230,10 @@ The following tree shows the current P1 files alongside planned areas. Only the 
     ├── src/
     │   ├── main.cpp
     │   └── vulkan_context.cpp
-    ├── scripts/
-    │   └── collect-env.sh
-    ├── cmake/
-    │   └── FindVulkanTools.cmake
-    ├── include/
-    │   └── ace/
-    │       ├── ace.hpp
-    │       ├── engine.hpp
-    │       ├── device_info.hpp
-    │       ├── buffer.hpp
-    │       ├── kernel.hpp
-    │       ├── dispatch.hpp
-    │       ├── profiler.hpp
-    │       └── result.hpp
-    ├── src/
-    │   ├── core/
-    │   │   ├── engine.cpp
-    │   │   ├── device_selection.cpp
-    │   │   └── result.cpp
-    │   └── backend/
-    │       └── vulkan/
-    │           ├── instance.cpp
-    │           ├── device.cpp
-    │           ├── queue.cpp
-    │           ├── memory.cpp
-    │           ├── buffer.cpp
-    │           ├── pipeline.cpp
-    │           ├── descriptor.cpp
-    │           ├── command.cpp
-    │           └── profiler.cpp
-    ├── shaders/
-    │   ├── common/
-    │   ├── vector_add/
-    │   ├── copy/
-    │   ├── reduction/
-    │   └── matmul/
-    ├── examples/
-    │   ├── device_info/
-    │   ├── vector_add/
-    │   └── matmul/
-    ├── tests/
-    │   ├── unit/
-    │   └── integration/
-    └── benchmarks/
-        ├── transfer/
-        ├── dispatch/
-        └── kernels/
+    └── scripts/
+        └── collect-env.sh
 
-A directory or source file should be added only when its implementation milestone begins. Avoid creating empty placeholder modules solely to match this diagram.
+Buffer, shader, pipeline, command, profiler, test, and benchmark modules remain planned milestones. They will be added when their implementation begins; no empty placeholder modules are created.
 
 ## 6. Core subsystem design
 
