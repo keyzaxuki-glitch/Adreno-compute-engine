@@ -643,6 +643,14 @@ std::uint32_t VulkanContext::instanceApiVersion() const noexcept {
     return instanceApiVersion_;
 }
 
+VkDevice VulkanContext::device() const noexcept {
+    return device_;
+}
+
+VkPhysicalDevice VulkanContext::physicalDevice() const noexcept {
+    return physicalDevice_;
+}
+
 std::string vulkanVersionString(const std::uint32_t version) {
     std::ostringstream output;
     output << VK_VERSION_MAJOR(version) << '.'
