@@ -5,6 +5,7 @@
 #include <exception>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 int main() {
@@ -16,10 +17,6 @@ int main() {
 
         std::vector<std::uint32_t> input(elementCount);
         std::vector<std::uint32_t> output(elementCount);
-
-        for (std::uint32_t i = 0; i < elementCount; ++i) {
-            input[i] = (i * 2654435761U) ^ 0xA5A5A5A5U;
-        }
 
         const VkDeviceSize bytes =
             static_cast<VkDeviceSize>(input.size() * sizeof(input[0]));
@@ -51,43 +48,56 @@ int main() {
                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT
         );
 
-        upload.write(input.data(), bytes, uploadOffset);
+        constexpr std::uint32_t copyIterations = 3;
+        for (std::uint32_t iteration = 0;
+             iteration < copyIterations; ++iteration) {
+            for (std::uint32_t i = 0; i < elementCount; ++i) {
+                input[i] =
+                    ((i * 2654435761U) ^ 0xA5A5A5A5U) + iteration;
+            }
 
-        // CPU upload memory -> device-local buffer.
-        upload.copyTo(
-            deviceBuffer,
-            bytes,
-            uploadOffset,
-            0,
-            VK_PIPELINE_STAGE_HOST_BIT,
-            VK_ACCESS_HOST_WRITE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_TRANSFER_READ_BIT
-        );
+            upload.write(input.data(), bytes, uploadOffset);
 
-        // Device-local buffer -> host-visible readback buffer.
-        deviceBuffer.copyTo(
-            readback,
-            bytes,
-            0,
-            readbackOffset,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_HOST_BIT,
-            VK_ACCESS_HOST_READ_BIT
-        );
+            // CPU upload memory -> device-local buffer.
+            upload.copyTo(
+                deviceBuffer,
+                bytes,
+                uploadOffset,
+                0,
+                VK_PIPELINE_STAGE_HOST_BIT,
+                VK_ACCESS_HOST_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT
+            );
 
-        // copyTo waits for its fence; read() invalidates non-coherent memory.
-        readback.read(output.data(), bytes, readbackOffset);
+            // Device-local buffer -> host-visible readback buffer.
+            deviceBuffer.copyTo(
+                readback,
+                bytes,
+                0,
+                readbackOffset,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_HOST_BIT,
+                VK_ACCESS_HOST_READ_BIT
+            );
 
-        if (input != output) {
-            throw std::runtime_error("GPU buffer-copy data mismatch.");
+            // copyTo waits for its fence; read() invalidates non-coherent memory.
+            readback.read(output.data(), bytes, readbackOffset);
+
+            if (input != output) {
+                throw std::runtime_error(
+                    "GPU buffer-copy data mismatch at iteration " +
+                    std::to_string(iteration) + "."
+                );
+            }
         }
 
         const auto& device = context.deviceInfo().properties.deviceName;
         std::cout << "ACE GPU buffer-copy test passed.\n"
                   << "Device: " << device << '\n'
-                  << "Bytes copied: " << bytes << '\n'
+                  << "Bytes copied per pass: " << bytes << '\n'
+                  << "Copy iterations: " << copyIterations << '\n'
                   << "Upload memory type: " << upload.memoryTypeIndex() << '\n'
                   << "Device memory type: " << deviceBuffer.memoryTypeIndex()
                   << '\n'
