@@ -8,7 +8,7 @@ project(AdrenoComputeEngine
 
 option(ACE_BUILD_DEVICE_INFO "Build the Vulkan device information utility" ON)
 option(ACE_BUILD_BUFFER_TEST "Build the staged GPU buffer-copy test" ON)
-option(ACE_BUILD_COMPUTE_TEST "Build the SPIR-V vector-add compute test and benchmark" ON)
+option(ACE_BUILD_COMPUTE_TEST "Build vector-add, P7 kernel tests, and benchmarks" ON)
 
 find_package(Vulkan 1.1 REQUIRED)
 
@@ -51,35 +51,52 @@ if(ACE_BUILD_COMPUTE_TEST)
     find_program(GLSLANG_VALIDATOR NAMES glslangValidator REQUIRED)
 
     set(ACE_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-    set(ACE_VECTOR_ADD_SPIRV "${ACE_SHADER_OUTPUT_DIR}/vector_add.spv")
 
-    add_custom_command(
-        OUTPUT "${ACE_VECTOR_ADD_SPIRV}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${ACE_SHADER_OUTPUT_DIR}"
-        COMMAND ${GLSLANG_VALIDATOR}
-                --target-env vulkan1.1
-                -V
-                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_add.comp"
-                -o "${ACE_VECTOR_ADD_SPIRV}"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_add.comp"
-        COMMENT "Compiling vector_add.comp to Vulkan 1.1 SPIR-V"
-        VERBATIM
-    )
+    function(ace_compile_shader shader_name)
+        set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader_name}.comp")
+        set(output "${ACE_SHADER_OUTPUT_DIR}/${shader_name}.spv")
+        add_custom_command(
+            OUTPUT "${output}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${ACE_SHADER_OUTPUT_DIR}"
+            COMMAND ${GLSLANG_VALIDATOR}
+                    --target-env vulkan1.1
+                    -V "${source}"
+                    -o "${output}"
+            DEPENDS "${source}"
+            COMMENT "Compiling ${shader_name}.comp to Vulkan 1.1 SPIR-V"
+            VERBATIM
+        )
+        set(ACE_SHADER_OUTPUTS ${ACE_SHADER_OUTPUTS} "${output}" PARENT_SCOPE)
+    endfunction()
 
-    add_custom_target(ace-shaders DEPENDS "${ACE_VECTOR_ADD_SPIRV}")
+    ace_compile_shader(vector_add)
+    ace_compile_shader(copy)
+    ace_compile_shader(reduction)
+    ace_compile_shader(matmul_naive)
+
+    add_custom_target(ace-shaders DEPENDS ${ACE_SHADER_OUTPUTS})
 
     add_executable(ace-vector-add-test tests/vector_add.cpp)
     add_dependencies(ace-vector-add-test ace-shaders)
     target_link_libraries(ace-vector-add-test PRIVATE ace_core ace_options)
     target_compile_definitions(ace-vector-add-test PRIVATE
-        ACE_VECTOR_ADD_SPIRV_PATH="${ACE_VECTOR_ADD_SPIRV}"
+        ACE_VECTOR_ADD_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/vector_add.spv"
     )
 
     add_executable(ace-vector-add-bench benchmarks/vector_add_bench.cpp)
     add_dependencies(ace-vector-add-bench ace-shaders)
     target_link_libraries(ace-vector-add-bench PRIVATE ace_core ace_options)
     target_compile_definitions(ace-vector-add-bench PRIVATE
-        ACE_VECTOR_ADD_SPIRV_PATH="${ACE_VECTOR_ADD_SPIRV}"
+        ACE_VECTOR_ADD_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/vector_add.spv"
+    )
+
+    add_executable(ace-kernel-test tests/kernel_suite.cpp)
+    add_dependencies(ace-kernel-test ace-shaders)
+    target_link_libraries(ace-kernel-test PRIVATE ace_core ace_options)
+    target_compile_definitions(ace-kernel-test PRIVATE
+        ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
+        ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
+        ACE_MATMUL_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_naive.spv"
     )
 endif()
 
@@ -101,9 +118,9 @@ if(ACE_BUILD_BUFFER_TEST)
 endif()
 
 if(ACE_BUILD_COMPUTE_TEST)
-    install(TARGETS ace-vector-add-test ace-vector-add-bench
+    install(TARGETS ace-vector-add-test ace-vector-add-bench ace-kernel-test
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-    install(FILES "${ACE_VECTOR_ADD_SPIRV}"
+    install(FILES ${ACE_SHADER_OUTPUTS}
             DESTINATION ${CMAKE_INSTALL_DATADIR}/ace/shaders)
 endif()
 
