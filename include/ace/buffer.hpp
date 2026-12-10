@@ -6,6 +6,8 @@
 
 namespace ace {
 
+class ComputePipeline;
+
 // Owns one VkBuffer and one VkDeviceMemory allocation.
 // The VulkanContext must outlive every Buffer created from it.
 class Buffer {
@@ -44,6 +46,8 @@ public:
     VkMemoryPropertyFlags memoryProperties() const noexcept;
 
 private:
+    friend class ComputePipeline;
+
     void release() noexcept;
     void moveFrom(Buffer&& other) noexcept;
     void validateTransferRange(VkDeviceSize offset, VkDeviceSize byteCount) const;
