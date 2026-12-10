@@ -29,6 +29,16 @@ public:
                            VkDeviceSize offset = 0,
                            VkDeviceSize range = VK_WHOLE_SIZE);
 
+    // Records dispatch commands into a caller-owned command buffer.
+    // The caller is responsible for submitting it and preserving resource lifetimes.
+    void recordDispatch(VkCommandBuffer commandBuffer,
+                        std::uint32_t groupCountX,
+                        std::uint32_t groupCountY = 1,
+                        std::uint32_t groupCountZ = 1,
+                        const void* pushConstants = nullptr,
+                        std::uint32_t pushConstantBytes = 0);
+
+    // Convenience path: records, submits, and waits synchronously.
     void dispatch(std::uint32_t groupCountX,
                   std::uint32_t groupCountY = 1,
                   std::uint32_t groupCountZ = 1,
