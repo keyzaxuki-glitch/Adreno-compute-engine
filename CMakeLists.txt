@@ -24,6 +24,7 @@ else()
 endif()
 
 add_library(ace_core
+    src/error.cpp
     src/vulkan_context.cpp
 )
 
