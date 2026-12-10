@@ -582,8 +582,8 @@ Milestones are ordered so each stage produces a testable result.
 | Milestone | Deliverable | Acceptance criteria |
 |---|---|---|
 | P0 — Design | This architecture specification | Scope and interfaces reviewed |
-| P1 — Bootstrap | CMake project and device-info example | Builds and reports the selected Vulkan device |
-| P2 — Runtime | Instance, device, queue, errors, RAII | Clean initialization and shutdown |
+| P1 — Bootstrap | CMake project, headless device-info, logical device and compute queue | Builds and reports the selected hardware Vulkan device on Joyeuse |
+| P2 — Runtime hardening | Structured errors, reusable runtime components, validation/debug integration | Initialization, failure paths, and shutdown are tested |
 | P3 — Memory | Buffers, mapping, upload, readback | Round-trip data test passes |
 | P4 — Compute | SPIR-V loading, descriptors, pipeline, dispatch | Vector addition passes CPU validation |
 | P5 — Synchronization | Barriers, fences, resource lifetime rules | Repeated dispatch/readback is correct |
