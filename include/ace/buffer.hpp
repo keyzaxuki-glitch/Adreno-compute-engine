@@ -27,6 +27,16 @@ public:
     void read(void* destination, VkDeviceSize byteCount,
               VkDeviceSize offset = 0) const;
 
+    // Executes a synchronous GPU copy. Defaults describe host-write source
+    // data and host-read destination data; pass explicit states for GPU data.
+    void copyTo(Buffer& destination, VkDeviceSize byteCount,
+                VkDeviceSize sourceOffset = 0,
+                VkDeviceSize destinationOffset = 0,
+                VkPipelineStageFlags sourceStage = VK_PIPELINE_STAGE_HOST_BIT,
+                VkAccessFlags sourceAccess = VK_ACCESS_HOST_WRITE_BIT,
+                VkPipelineStageFlags destinationStage = VK_PIPELINE_STAGE_HOST_BIT,
+                VkAccessFlags destinationAccess = VK_ACCESS_HOST_READ_BIT) const;
+
     VkBuffer handle() const noexcept;
     VkDeviceSize size() const noexcept;
     VkDeviceSize allocationSize() const noexcept;
@@ -36,6 +46,7 @@ public:
 private:
     void release() noexcept;
     void moveFrom(Buffer&& other) noexcept;
+    void validateTransferRange(VkDeviceSize offset, VkDeviceSize byteCount) const;
     void validateRange(VkDeviceSize offset, VkDeviceSize byteCount) const;
     void synchronizeRange(VkDeviceSize offset, VkDeviceSize byteCount,
                           bool invalidate) const;
@@ -45,6 +56,7 @@ private:
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
     VkDeviceSize size_ = 0;
     VkDeviceSize allocationSize_ = 0;
+    VkBufferUsageFlags usage_ = 0;
     std::uint32_t memoryTypeIndex_ = UINT32_MAX;
     VkMemoryPropertyFlags memoryProperties_ = 0;
 };
