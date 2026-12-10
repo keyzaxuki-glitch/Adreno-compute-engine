@@ -702,20 +702,21 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P2 target smoke test: Adreno 618 selection, logical-device creation, and debug-utils messenger activation.
 - [ ] P2 failure-path and validation-layer verification (validation layer was unavailable on the target).
 - [x] P3 initial RAII buffer, memory-type selection, mapped write/read, and non-coherent flush/invalidate implementation committed.
-- [ ] P3 Joyeuse build and buffer round-trip test.
-- [ ] P3 GPU staging transfers and command-buffer synchronization.
+- [x] P3 host-visible buffer round-trip verified on Joyeuse / Adreno 618.
+- [x] P3 synchronous GPU buffer-copy path, command pool, barriers, fence wait, and repeated round-trip test committed.
+- [ ] P3 GPU buffer-copy test on Joyeuse.
+- [ ] P3 non-coherent readback and repeated resource-lifetime validation.
 - [ ] Compute pipeline and first shader.
 - [ ] Profiler and benchmark harness.
 - [ ] Adreno 618 kernel optimization.
 
-**Current phase: P3 — Buffer and memory foundation; target verification pending.**
+**Current phase: P3 — Buffer, staging transfer, and synchronous copy validation.**
 
-P1 device initialization and strict Adreno 618 selection were confirmed on Joyeuse. P2's normal initialization path and debug-utils messenger were also smoke-tested there; the validation layer was unavailable, and P2 failure-path verification remains open. P3 now adds a move-only RAII `ace::Buffer`, compatible memory-type selection using required/preferred flags, host-visible mapped reads/writes, and atom-size-aligned non-coherent flush/invalidate operations. Each buffer currently owns one Vulkan allocation. The new `ace-buffer-test` checks a 4096-element CPU write/read round trip. This is not yet a GPU copy test: staging transfers, command buffers, and explicit GPU synchronization remain subsequent work.
+P1 device initialization and strict Adreno 618 selection were confirmed on Joyeuse. P2's normal initialization path and debug-utils messenger were also smoke-tested there; the validation layer was unavailable, and P2 failure-path verification remains open. P3 provides a move-only `ace::Buffer`, compatible memory-type selection, mapped host reads/writes, and atom-size-aligned non-coherent flush/invalidate operations. The host-visible round-trip test has passed on Joyeuse. The next P3 increment adds synchronous GPU buffer copies through a context-owned command pool, explicit source/destination buffer barriers, queue serialization, and fence-based completion. A repeated staging → device-local → readback test is committed; its target execution remains pending.
 
+## P3 buffer and GPU-copy smoke test
 
-## P3 buffer smoke test
-
-Build both utilities on Joyeuse:
+Build the project on Joyeuse:
 
 ```sh
 git pull --ff-only origin main
@@ -723,15 +724,15 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 4
 ```
 
-Run the host-visible buffer round-trip test:
+Run the staged GPU buffer-copy test:
 
 ```sh
 ./build/ace-buffer-test
 ```
 
-The test creates a storage/transfer-capable Vulkan buffer backed by host-visible memory, writes 4096 `uint32_t` values, reads them back, and compares every value. It reports the selected memory type and whether the allocation is coherent/cached. The buffer API requires its `VulkanContext` to outlive it. Non-coherent memory ranges are aligned using the device's `nonCoherentAtomSize`.
+The test creates three buffers: host-visible upload, device-local storage, and host-visible readback. It copies 4096 `uint32_t` values through the GPU transfer path, reads them back, and validates three consecutive rounds. It also reports the selected memory types and host/device memory properties.
 
-This test validates allocation, mapping, host writes/reads, and CPU-visible data integrity only. It does not submit a GPU copy or compute command.
+`Buffer::copyTo()` is synchronous in this milestone: it records a one-time command buffer, inserts the caller-declared source and destination buffer barriers, submits to the selected compute queue, and waits on a fence. Queue and command-pool operations are serialized per `VulkanContext`. The context must outlive its buffers. For later compute-to-transfer copies, pass the actual source stage/access; the default is intended for host-written source data.
 
 ## Environment diagnostic script
 
