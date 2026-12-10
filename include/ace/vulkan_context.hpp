@@ -60,6 +60,7 @@ public:
 
     // Synchronous copy on the selected compute queue. The source access state
     // describes prior source use; the destination state describes its next use.
+    void submitCommands(const std::function<void(VkCommandBuffer)>& record);
     void copyBuffer(VkBuffer source, VkBuffer destination,
                     const VkBufferCopy& region,
                     VkPipelineStageFlags sourceStage,
