@@ -738,7 +738,7 @@ The test creates three buffers: host-visible upload, device-local storage, and h
 
 ## P4 vector-add compute smoke test
 
-The P4 target compiles `shaders/vector_add.comp` into Vulkan 1.1 SPIR-V with `glslangValidator` during the CMake build. The test creates three host-visible storage buffers, binds them at descriptor bindings 0–2, pushes the element count, dispatches 64-thread workgroups, and verifies every `uint32_t` against a CPU reference. Its 10,003-element workload includes a partial final workgroup. Three dispatch/readback iterations exercise repeated use of the pipeline and buffers.
+The P4 target compiles `shaders/vector_add.comp` into Vulkan 1.1 SPIR-V with `glslangValidator` during the CMake build. The test uses host-visible upload/readback staging buffers and three device-local storage buffers, binds the storage buffers at descriptor bindings 0–2, pushes the element count, dispatches 64-thread workgroups, and verifies every `uint32_t` against a CPU reference. Its 10,003-element workload includes a partial final workgroup. Three upload/dispatch/readback iterations exercise repeated use of the pipeline and buffers.
 
 Build requirements now include `glslangValidator` (Alpine package commonly provided by the `glslang` package):
 
@@ -749,7 +749,7 @@ cmake --build build --parallel 4
 ./build/ace-vector-add-test
 ```
 
-This first compute test uses host-visible storage memory to focus on pipeline, descriptors, shader dispatch, barriers, and correctness. Device-local staging integration for compute input/output is a subsequent increment. The test must run on the real Adreno 618 target; host CI only compiles the code and shader.
+This compute test exercises device-local storage memory and explicit staging transfers. The dispatch helper makes host and transfer writes visible to compute shaders, then makes shader writes visible to host reads and later transfers. The test must run on the real Adreno 618 target; host CI only compiles the code and shader.
 
 
 ## Environment diagnostic script
