@@ -4,7 +4,7 @@
 
 > **Project status: P1 bootstrap source implemented — v0.1.0**
 >
-> The repository now contains a CMake project and a headless Vulkan device-information executable. It creates a Vulkan instance and logical device, selects a hardware GPU with a compute queue, and reports device, queue, memory, and compute limits. The source is committed; successful build and runtime validation on Joyeuse are still pending. No compute shader or kernel dispatch is included yet.
+> The repository now contains a CMake project and a headless Vulkan device-information executable. It creates a Vulkan instance and logical device, selects a hardware GPU with a compute queue, and reports device, queue, memory, and compute limits. The bootstrap has been built and run on Joyeuse. The Turnip device name is normalized when checking the Adreno 618 target. No compute shader or kernel dispatch is included yet.
 
 ## 1. Project overview
 
@@ -685,7 +685,7 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] Repository created.
 - [x] Initial design and architecture documented.
 - [x] P1 CMake bootstrap and Vulkan device-discovery source committed.
-- [ ] Build and runtime validation on Joyeuse.
+- [x] Build and runtime validation of Vulkan initialization/device discovery on Joyeuse.
 - [ ] Buffer and memory subsystem.
 - [ ] Compute pipeline and first shader.
 - [ ] Profiler and benchmark harness.
@@ -693,7 +693,7 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 
 **Current phase: P1 — Bootstrap implemented; target validation pending.**
 
-P1 source now creates a Vulkan instance and logical device, selects a hardware physical device with a compute-capable queue, and prints the device/driver, queue, memory, and compute-limit report. P1 is not considered accepted until it builds and runs successfully on Joyeuse with `--require-adreno-618`. No compute-kernel optimization should begin before that diagnostic path is verified.
+P1 source now creates a Vulkan instance and logical device, selects a hardware physical device with a compute-capable queue, and prints the device/driver, queue, memory, and compute-limit report. P1 device initialization and discovery have been validated on Joyeuse. Re-run `ace-device-info --require-adreno-618` after pulling the GPU-name normalization fix to confirm the strict target check exits successfully. No compute-kernel optimization should begin before that diagnostic path is verified.
 
 
 ## Environment diagnostic script
