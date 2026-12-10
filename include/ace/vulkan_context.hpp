@@ -3,6 +3,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <functional>
 #include <iosfwd>
 #include <mutex>
 #include <string>
@@ -58,8 +59,8 @@ public:
     VkDevice device() const noexcept;
     VkPhysicalDevice physicalDevice() const noexcept;
 
-    // Synchronous copy on the selected compute queue. The source access state
-    // describes prior source use; the destination state describes its next use.
+    // Records and synchronously submits one command buffer on the compute queue.
+    // The callback runs while queue/command-pool access is serialized.
     void submitCommands(const std::function<void(VkCommandBuffer)>& record);
     void copyBuffer(VkBuffer source, VkBuffer destination,
                     const VkBufferCopy& region,
