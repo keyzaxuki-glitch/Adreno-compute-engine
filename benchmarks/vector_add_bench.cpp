@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <exception>
 #include <iomanip>
+#include <iterator>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
