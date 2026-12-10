@@ -6,7 +6,9 @@
 #include <cstdint>
 #include <exception>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #ifndef ACE_VECTOR_ADD_SPIRV_PATH
