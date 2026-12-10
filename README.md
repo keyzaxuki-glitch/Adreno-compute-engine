@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P7 baseline kernel suite implemented — target validation pending — v0.1.0**
+> **Project status: P7 baseline kernel suite validated on Joyeuse — v0.1.0**
 >
-> P1–P6 have target validation on Joyeuse. P7 adds baseline compute copy, workgroup reduction, and naive matrix multiplication kernels with CPU-reference correctness tests. The new `ace-kernel-test` target must now be built and run on the Adreno 618 before P7 can be marked complete.
+> P1–P7 baseline milestones have target validation on the Joyeuse Adreno 618. Copy, reduction, naive FP32 matrix multiplication, and vector-add regression tests pass on Mesa Turnip 26.1.6. P8 is the next phase: benchmark and tune kernels against these correctness baselines.
 
 ## 1. Project overview
 
@@ -603,7 +603,7 @@ Milestones are ordered so each stage produces a testable result.
 | P4 — Compute | SPIR-V loading, descriptors, pipeline, dispatch | Vector addition passes CPU validation |
 | P5 — Synchronization | Barriers, fences, resource lifetime rules | Repeated dispatch/readback is correct |
 | P6 — Profiler | Timestamp and host timing | Timing scopes are labeled and repeatable |
-| P7 — Kernels | Copy, reduction, matrix multiplication | Correctness tests pass |
+| P7 — Kernels | Copy, reduction, matrix multiplication | Correctness tests pass on Joyeuse / Adreno 618 |
 | P8 — Tuning | Adreno 618 kernel variants | Improvements are benchmarked and documented |
 | P9 — Reuse | Stable public API and example integration | External example uses ACE without backend internals |
 
@@ -722,13 +722,16 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P6 vector-add benchmark harness with warm-up, repeated samples, and timing-scope labels committed.
 - [x] P6 profiler and benchmark execution verified on Joyeuse / Adreno 618 (GPU timestamps available; 12 measured iterations).
 - [x] P7 baseline copy, reduction, and naive matrix-multiplication shaders plus CPU-reference test harness committed.
-- [ ] P7 kernel suite built and correctness-tested on Joyeuse.
+- [x] P7 copy kernel passed on Joyeuse / Adreno 618 (10,003 uint32 elements, exact match).
+- [x] P7 reduction kernel passed on Joyeuse / Adreno 618 (10,003 inputs, 157 partial sums, exact uint64 CPU total).
+- [x] P7 naive FP32 matrix multiplication passed on Joyeuse / Adreno 618 (37x23 multiplied by 23x29; absolute/relative tolerance 1e-4).
+- [x] P7 vector-add regression test passed after kernel-suite integration.
 - [ ] P8 Adreno 618 tuning based on measured results.
 - [ ] P9 stable reusable public API and external example integration.
 
-**Current phase: P7 — baseline kernel target validation.**
+**Current phase: P8 — Adreno 618 kernel benchmarking and tuning.**
 
-P1–P5 have target smoke-test coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
+P1–P7 baseline milestones have target smoke-test coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
 
 ## P3 buffer and GPU-copy smoke test
 
@@ -806,6 +809,8 @@ sh scripts/collect-env.sh ace-env-report.txt
 
 ## P7 baseline compute kernel suite
 
+The P7 baseline suite has passed on the physical Joyeuse Adreno 618 using Mesa Turnip 26.1.6. The output confirmed exact copy correctness, exact uint64 reduction total, and naive FP32 matrix multiplication within the declared absolute/relative tolerance. The existing vector-add regression test also passed after integration.
+
 P7 adds three Vulkan 1.1-compatible compute shaders:
 
 - `copy.comp`: bounds-checked uint32 storage-buffer copy, using 64 invocations per workgroup.
@@ -823,4 +828,4 @@ cmake --build build --parallel 4
 ./build/ace-kernel-test
 ```
 
-P7 remains incomplete until this target passes on the real Adreno 618. CI compilation is not a substitute for target runtime validation. The naive matrix kernel is a correctness/performance baseline only; tiled variants and tuning belong to P8.
+P7 baseline correctness is validated on the real Adreno 618. CI compilation remains separate from target runtime validation. The naive matrix kernel is a correctness/performance baseline only; tiled variants and tuning belong to P8.
