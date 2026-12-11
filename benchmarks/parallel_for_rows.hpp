@@ -4,7 +4,6 @@
 #include <atomic>
 #include <cstdint>
 #include <exception>
-#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -24,13 +23,12 @@ void parallelForRows(std::uint32_t rows, std::uint32_t requestedThreads,
         std::max(1U, std::min(rows, requestedThreads));
 
     std::atomic<bool> cancelled{false};
-    std::mutex exceptionMutex;
+    std::atomic_flag exceptionClaimed = ATOMIC_FLAG_INIT;
     std::exception_ptr firstException;
 
     const auto captureException = [&]() {
         cancelled.store(true, std::memory_order_relaxed);
-        std::lock_guard<std::mutex> lock(exceptionMutex);
-        if (!firstException) {
+        if (!exceptionClaimed.test_and_set(std::memory_order_relaxed)) {
             firstException = std::current_exception();
         }
     };
