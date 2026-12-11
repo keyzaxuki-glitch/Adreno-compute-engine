@@ -164,6 +164,20 @@ if(ACE_BUILD_COMPUTE_TEST)
     ace_apply_build_settings(ace-kernel-test)
 
     find_package(Threads REQUIRED)
+
+    add_executable(ace-parallel-for-rows-test tests/parallel_for_rows.cpp)
+    target_include_directories(ace-parallel-for-rows-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+    )
+    target_link_libraries(ace-parallel-for-rows-test PRIVATE Threads::Threads)
+    ace_apply_build_settings(ace-parallel-for-rows-test)
+
+    enable_testing()
+    add_test(
+        NAME ace-parallel-for-rows
+        COMMAND $<TARGET_FILE:ace-parallel-for-rows-test>
+    )
+
     add_executable(ace-kernel-bench benchmarks/kernel_bench.cpp)
     add_dependencies(ace-kernel-bench ace-shaders)
     target_link_libraries(ace-kernel-bench PRIVATE ace_core Threads::Threads)
