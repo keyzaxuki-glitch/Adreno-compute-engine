@@ -37,6 +37,22 @@
         "ACE_BUILD_COMPUTE_TEST": "OFF",
         "ACE_BUILD_EXAMPLES": "OFF"
       }
+    },
+    {
+      "name": "performance",
+      "displayName": "Performance (Release + compute benchmark)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/performance",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ACE_DEVELOPMENT_MODE": "OFF",
+        "ACE_VALIDATE_SPIRV": "ON",
+        "ACE_ENABLE_GPU_TESTS": "OFF",
+        "ACE_BUILD_DEVICE_INFO": "ON",
+        "ACE_BUILD_BUFFER_TEST": "OFF",
+        "ACE_BUILD_COMPUTE_TEST": "ON",
+        "ACE_BUILD_EXAMPLES": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -47,6 +63,10 @@
     {
       "name": "production",
       "configurePreset": "production"
+    },
+    {
+      "name": "performance",
+      "configurePreset": "performance"
     }
   ],
   "testPresets": [

@@ -60,3 +60,11 @@ jobs:
 
       - name: Build external consumer
         run: cmake --build build-consumer --parallel 2
+
+      - name: Configure performance preset
+        if: matrix.name == 'Production Release'
+        run: cmake --preset performance
+
+      - name: Build Release async benchmark
+        if: matrix.name == 'Production Release'
+        run: cmake --build --preset performance --target ace-async-dispatch-bench --parallel 2

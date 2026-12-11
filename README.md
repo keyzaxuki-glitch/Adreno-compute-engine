@@ -929,13 +929,21 @@ Run the public API contract tests on Joyeuse:
 ./scripts/ace-dev.sh public-api-test
 ```
 
-Compare synchronous dispatch-plus-wait against queued asynchronous submissions:
+Validate the async API in Development Debug, then benchmark in an optimized Release build:
 
 ```sh
-./scripts/ace-dev.sh async-benchmark --elements 262144 --warmup 3 --iterations 32
+# Development Debug: physical-device correctness and lifetime tests
+./scripts/ace-dev.sh public-api-test
+
+# Release: build the performance benchmark without Debug instrumentation
+cmake --preset performance
+cmake --build --preset performance --target ace-async-dispatch-bench --parallel 4
+
+# Run on the physical Adreno 618
+./build/performance/ace-async-dispatch-bench --elements 262144 --warmup 3 --iterations 32
 ```
 
-The benchmark validates the result after each mode and reports synchronous per-dispatch latency, asynchronous CPU enqueue latency, queue/fence completion time, amortized completion time, and batch throughput. Run it with the same workload and similar thermal conditions when comparing revisions. It measures API/queue behavior, not shader-only execution time.
+The dedicated `performance` preset keeps Release binaries separate from Development and Production directories. CI also compiles this Release benchmark target. The benchmark validates the result after each mode and reports synchronous per-dispatch latency, asynchronous CPU enqueue latency, queue/fence completion time, amortized completion time, and batch throughput. Run it with the same workload and similar thermal conditions when comparing revisions. It measures API/queue behavior, not shader-only execution time.
 
 P12 is complete only after Development/Production CI, public API runtime tests, asynchronous lifetime tests, and the physical Joyeuse benchmark/test run succeed. Do not begin kernel performance tuning before that acceptance gate.
 
