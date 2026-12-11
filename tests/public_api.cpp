@@ -124,6 +124,37 @@ void testPublicApi() {
         throw std::runtime_error("GPU buffer-to-buffer copy result mismatch.");
     }
     std::cout << "[PASS] synchronized GPU buffer-to-buffer copy correctness\n";
+
+    constexpr std::uint32_t sentinel = 0xA5A5A5A5U;
+    std::vector<std::uint32_t> offsetSource(count + 1U);
+    std::vector<std::uint32_t> offsetDestination(count + 2U, sentinel);
+    for (std::uint32_t i = 0; i < offsetSource.size(); ++i) {
+        offsetSource[i] = i * 17U + 5U;
+    }
+    auto offsetSourceBuffer = engine.createStorageBuffer(
+        static_cast<std::uint64_t>(offsetSource.size()) * sizeof(std::uint32_t)
+    );
+    auto offsetDestinationBuffer = engine.createStorageBuffer(
+        static_cast<std::uint64_t>(offsetDestination.size()) * sizeof(std::uint32_t)
+    );
+    engine.upload(offsetSourceBuffer, offsetSource.data(),
+                  static_cast<std::uint64_t>(offsetSource.size()) * sizeof(std::uint32_t));
+    engine.upload(offsetDestinationBuffer, offsetDestination.data(),
+                  static_cast<std::uint64_t>(offsetDestination.size()) * sizeof(std::uint32_t));
+    engine.copy(offsetDestinationBuffer, offsetSourceBuffer, bytes,
+                sizeof(std::uint32_t), 2U * sizeof(std::uint32_t));
+    engine.download(offsetDestinationBuffer, offsetDestination.data(),
+                    static_cast<std::uint64_t>(offsetDestination.size()) * sizeof(std::uint32_t));
+    if (offsetDestination[0] != sentinel || offsetDestination[1] != sentinel) {
+        throw std::runtime_error("GPU buffer copy overwrote destination prefix.");
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (offsetDestination[i + 2U] != offsetSource[i + 1U]) {
+            throw std::runtime_error("GPU buffer copy with offsets mismatch.");
+        }
+    }
+    std::cout << "[PASS] GPU buffer copy with non-zero source/destination offsets\n";
+
     engine.copy(a, c, 0U);
     std::cout << "[PASS] zero-byte GPU copy is a no-op\n";
 
