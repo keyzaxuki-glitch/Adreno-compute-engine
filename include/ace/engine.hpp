@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -68,7 +69,14 @@ struct DeviceSummary {
     std::uint32_t deviceId = 0;
     std::uint32_t apiVersion = 0;
     std::uint32_t maxComputeSharedMemoryBytes = 0;
+    std::array<std::uint32_t, 3> maxComputeWorkGroupCount{};
+    std::array<std::uint32_t, 3> maxComputeWorkGroupSize{};
+    std::uint32_t maxComputeWorkGroupInvocations = 0;
+    std::uint32_t maxPushConstantsBytes = 0;
     std::uint64_t maxStorageBufferBytes = 0;
+    std::uint32_t computeQueueFamilyIndex = 0;
+    std::uint32_t computeQueueCount = 0;
+    std::uint32_t timestampValidBits = 0;
     bool gpuTimestampsAvailable = false;
     bool validationLayerAvailable = false;
     bool validationEnabled = false;
