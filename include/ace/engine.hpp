@@ -31,6 +31,14 @@ struct DispatchSize {
     std::uint32_t z = 1;
 };
 
+// Push-constant data is copied into the command buffer during batch recording.
+// The pointer only needs to remain valid for the duration of dispatchBatch().
+struct DispatchCommand {
+    DispatchSize groups{};
+    const void* pushConstants = nullptr;
+    std::uint32_t pushConstantBytes = 0;
+};
+
 struct DeviceSummary {
     std::string name;
     std::string driverName;
@@ -84,6 +92,10 @@ public:
     void dispatch(DispatchSize groups,
                   const void* pushConstants = nullptr,
                   std::uint32_t pushConstantBytes = 0);
+
+    // Records all commands into one command buffer and submits once.
+    // Execution is synchronous; bound buffers must remain alive until return.
+    void dispatchBatch(const std::vector<DispatchCommand>& commands);
 
 private:
     friend class Engine;
