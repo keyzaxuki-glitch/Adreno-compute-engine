@@ -129,7 +129,9 @@ if(ACE_BUILD_COMPUTE_TEST)
     ace_compile_shader(copy)
     ace_compile_shader(reduction)
     ace_compile_shader(matmul_naive)
+    ace_compile_shader(matmul_tiled_8)
     ace_compile_shader(matmul_tiled)
+    ace_compile_shader(matmul_tiled_32)
     add_custom_target(ace-shaders DEPENDS ${ACE_SHADER_OUTPUTS})
 
     add_executable(ace-vector-add-test tests/vector_add.cpp)
@@ -155,7 +157,9 @@ if(ACE_BUILD_COMPUTE_TEST)
         ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
         ACE_MATMUL_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_naive.spv"
+        ACE_MATMUL_TILED_8_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_8.spv"
         ACE_MATMUL_TILED_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled.spv"
+        ACE_MATMUL_TILED_32_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_32.spv"
     )
     ace_apply_build_settings(ace-kernel-test)
 
@@ -166,7 +170,9 @@ if(ACE_BUILD_COMPUTE_TEST)
         ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
         ACE_MATMUL_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_naive.spv"
+        ACE_MATMUL_TILED_8_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_8.spv"
         ACE_MATMUL_TILED_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled.spv"
+        ACE_MATMUL_TILED_32_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_32.spv"
     )
     ace_apply_build_settings(ace-kernel-bench)
 
