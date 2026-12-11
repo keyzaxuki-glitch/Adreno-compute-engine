@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "ace/dispatch.hpp"
+
 #ifndef ACE_DEVELOPMENT_MODE
 #define ACE_DEVELOPMENT_MODE 0
 #endif
@@ -25,19 +27,6 @@ struct EngineOptions {
     bool enableDebugUtils = true;
 };
 
-struct DispatchSize {
-    std::uint32_t x = 1;
-    std::uint32_t y = 1;
-    std::uint32_t z = 1;
-};
-
-// Push-constant data is copied into the command buffer during batch recording.
-// The pointer only needs to remain valid for the duration of dispatchBatch().
-struct DispatchCommand {
-    DispatchSize groups{};
-    const void* pushConstants = nullptr;
-    std::uint32_t pushConstantBytes = 0;
-};
 
 struct DeviceSummary {
     std::string name;
