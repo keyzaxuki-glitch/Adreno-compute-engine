@@ -19,7 +19,7 @@ Usage:
   ./scripts/ace-dev.sh vector-add-test
   ./scripts/ace-dev.sh kernel-test
   ./scripts/ace-dev.sh public-api
-  ./scripts/ace-dev.sh benchmark <copy|reduction|matmul|matmul-tiled> [args...]
+  ./scripts/ace-dev.sh benchmark <copy|reduction|matmul|matmul-tiled-8|matmul-tiled-16|matmul-tiled-32> [args...]
   ./scripts/ace-dev.sh async-benchmark [--elements N] [--warmup N] [--iterations N]
 
 The script refuses to build or run from a Production/Release build directory.
