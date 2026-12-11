@@ -38,6 +38,51 @@ void testPublicApi() {
     ace::Engine otherEngine;
     const auto device = engine.deviceSummary();
 
+    ace::EngineOptions requiredValidationOptions;
+    requiredValidationOptions.requireValidation = true;
+    if (!device.validationLayerAvailable) {
+        expectThrows<std::runtime_error>(
+            [&] { ace::Engine requiredValidationEngine(requiredValidationOptions); },
+            "required validation fails clearly when the layer is unavailable"
+        );
+    } else {
+        ace::Engine requiredValidationEngine(requiredValidationOptions);
+        if (!requiredValidationEngine.deviceSummary().validationEnabled) {
+            throw std::runtime_error(
+                "Required Vulkan validation was available but not enabled."
+            );
+        }
+        std::cout << "[PASS] required Vulkan validation is enabled when available\n";
+    }
+
+    expectThrows<std::runtime_error>(
+        [&] {
+            (void)engine.createKernel(
+                "ace-intentionally-missing-shader.spv", {0U}, 0U
+            );
+        },
+        "missing SPIR-V file rejected during kernel creation"
+    );
+
+    expectThrows<std::invalid_argument>(
+        [&] {
+            (void)engine.createKernel(
+                ACE_VECTOR_ADD_SPIRV_PATH, {0U, 0U}, 0U
+            );
+        },
+        "duplicate storage descriptor bindings rejected"
+    );
+
+    expectThrows<std::out_of_range>(
+        [&] {
+            (void)engine.createKernel(
+                ACE_VECTOR_ADD_SPIRV_PATH, {0U},
+                device.maxPushConstantsBytes + 4U
+            );
+        },
+        "push-constant range above the physical-device limit rejected"
+    );
+
     if (device.maxComputeSharedMemoryBytes == 0U ||
         device.maxComputeWorkGroupInvocations == 0U ||
         device.maxPushConstantsBytes == 0U ||
