@@ -4,6 +4,7 @@
 #include "ace/profiler.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef ACE_COPY_SPIRV_PATH
@@ -46,6 +48,7 @@ struct Config {
     std::uint32_t columns = 128U;
     std::uint32_t warmup = 3U;
     std::uint32_t iterations = 12U;
+    std::uint32_t cpuThreads = 4U;
 };
 
 struct Samples {
@@ -54,6 +57,7 @@ struct Samples {
     std::vector<double> cpu;
     std::vector<double> readback;
     std::vector<double> endToEnd;
+    std::vector<double> cpuValidation;
 };
 
 struct MatmulDimensions {
@@ -103,6 +107,7 @@ Config parseArgs(int argc, char** argv) {
         else if (option == "--columns") c.columns = value;
         else if (option == "--warmup") c.warmup = value;
         else if (option == "--iterations") c.iterations = value;
+        else if (option == "--cpu-threads") c.cpuThreads = value;
         else throw std::invalid_argument("Unknown option: " + option);
     }
     if (c.iterations == 0U) throw std::invalid_argument("--iterations must be greater than zero");
@@ -115,7 +120,33 @@ Config parseArgs(int argc, char** argv) {
     if (isMatmul && (c.rows == 0U || c.inner == 0U || c.columns == 0U)) {
         throw std::invalid_argument("Matrix dimensions must be greater than zero");
     }
+    if (c.cpuThreads == 0U) throw std::invalid_argument("--cpu-threads must be greater than zero");
     return c;
+}
+
+template <typename Function>
+void parallelForRows(std::uint32_t rows, std::uint32_t requestedThreads,
+                     Function&& function) {
+    if (rows == 0U) return;
+    const std::uint32_t workers = std::max(1U, std::min(rows, requestedThreads));
+    std::vector<std::thread> threads;
+    threads.reserve(workers - 1U);
+    const auto runRange = [&function](std::uint32_t first, std::uint32_t last) {
+        for (std::uint32_t row = first; row < last; ++row) function(row);
+    };
+    try {
+        for (std::uint32_t worker = 0; worker + 1U < workers; ++worker) {
+            const auto first = static_cast<std::uint32_t>((static_cast<std::uint64_t>(rows) * worker) / workers);
+            const auto last = static_cast<std::uint32_t>((static_cast<std::uint64_t>(rows) * (worker + 1U)) / workers);
+            threads.emplace_back(runRange, first, last);
+        }
+    } catch (...) {
+        for (auto& thread : threads) if (thread.joinable()) thread.join();
+        throw;
+    }
+    const auto first = static_cast<std::uint32_t>((static_cast<std::uint64_t>(rows) * (workers - 1U)) / workers);
+    runRange(first, rows);
+    for (auto& thread : threads) if (thread.joinable()) thread.join();
 }
 
 std::size_t checkedProduct(std::size_t a, std::size_t b, const char* label) {
@@ -219,13 +250,16 @@ Samples benchmark(ace::GpuProfiler& profiler, const Config& config,
         const auto readEnd = Clock::now();
         const auto totalEnd = Clock::now();
 
-        // CPU validation is deliberately excluded from all reported timing scopes.
+        // Validation is timed separately and excluded from benchmark timing scopes.
+        const auto validationStart = Clock::now();
         validateFn();
+        const auto validationEnd = Clock::now();
         if (collect) {
             s.upload.push_back(elapsedUs(uploadStart, uploadEnd));
             s.cpu.push_back(profile.cpuSubmitAndWaitNanoseconds / 1000.0);
             s.readback.push_back(elapsedUs(readStart, readEnd));
             s.endToEnd.push_back(elapsedUs(totalStart, totalEnd));
+            s.cpuValidation.push_back(elapsedUs(validationStart, validationEnd));
             if (profile.gpuTimestampsAvailable) {
                 s.gpu.push_back(profile.gpuNanoseconds / 1000.0);
             }
@@ -275,7 +309,8 @@ void printHeader(const std::string& kernel, const ace::VulkanContext& context,
               << context.deviceInfo().properties.limits.timestampPeriod << '\n'
               << "GPU scope: barriers + bind + dispatch\n"
               << "CPU submit scope: record + submit + fence wait + query retrieval\n"
-              << "End-to-end scope: upload + GPU + readback (excludes CPU validation)\n";
+              << "End-to-end scope: upload + GPU + readback (excludes CPU validation)\n"
+              << "CPU reference/validation threads: " << c.cpuThreads << '\n';
 }
 
 void printSamples(const Samples& s) {
@@ -285,6 +320,7 @@ void printSamples(const Samples& s) {
     printStats("CPU submit + wait", s.cpu);
     printStats("Readback", s.readback);
     printStats("End-to-end", s.endToEnd);
+    printStats("CPU validation", s.cpuValidation);
 }
 
 void printRate(const char* label, double bytes, const Samples& s) {
@@ -429,7 +465,8 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
     for (std::size_t i = 0; i < countB; ++i) {
         b[i] = static_cast<float>(static_cast<int>(i % 13U) - 6) * 0.2F;
     }
-    for (std::uint32_t row = 0; row < m; ++row) {
+    const auto referenceStart = Clock::now();
+    parallelForRows(m, c.cpuThreads, [&](std::uint32_t row) {
         for (std::uint32_t col = 0; col < n; ++col) {
             float sum = 0.0F;
             for (std::uint32_t q = 0; q < k; ++q) {
@@ -438,7 +475,9 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
             }
             expected[static_cast<std::size_t>(row) * n + col] = sum;
         }
-    }
+    });
+    const double referenceMs = std::chrono::duration<double, std::milli>(
+        Clock::now() - referenceStart).count();
 
     ace::Buffer uploadA(context, bytesA, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                         hostRequired(), hostPreferred());
@@ -471,13 +510,23 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
         [&] { readback(deviceC, readBuffer, output.data(), bytesC); },
         [&] {
             constexpr float absTol = 1.0e-4F, relTol = 1.0e-4F;
-            for (std::size_t i = 0; i < countC; ++i) {
-                const float diff = std::fabs(output[i] - expected[i]);
-                const float tol = absTol + relTol * std::fabs(expected[i]);
-                if (diff > tol) {
-                    throw std::runtime_error("Matmul mismatch at output index " +
-                                             std::to_string(i));
+            std::atomic<std::size_t> firstMismatch{countC};
+            parallelForRows(m, c.cpuThreads, [&](std::uint32_t row) {
+                for (std::uint32_t col = 0; col < n; ++col) {
+                    const std::size_t index = static_cast<std::size_t>(row) * n + col;
+                    const float diff = std::fabs(output[index] - expected[index]);
+                    const float tol = absTol + relTol * std::fabs(expected[index]);
+                    if (diff > tol) {
+                        std::size_t observed = firstMismatch.load(std::memory_order_relaxed);
+                        while (index < observed && !firstMismatch.compare_exchange_weak(
+                                   observed, index, std::memory_order_relaxed)) {}
+                    }
                 }
+            });
+            const std::size_t mismatch = firstMismatch.load(std::memory_order_relaxed);
+            if (mismatch != countC) {
+                throw std::runtime_error("Matmul mismatch at output index " +
+                                         std::to_string(mismatch));
             }
         }
     );
@@ -489,7 +538,9 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
               << "\nBytes A/B/C: " << bytesA << " / " << bytesB << " / " << bytesC
               << "\nLocal size: " << local << 'x' << local
               << "\nWorkgroups: " << gx << 'x' << gy
-              << "\nCorrectness: FP32 CPU reference, abs/rel tolerance 1e-4 every iteration\n";
+              << "\nCPU reference time [ms]: " << std::fixed << std::setprecision(2)
+              << referenceMs
+              << "\nCorrectness: parallel FP32 CPU reference, abs/rel tolerance 1e-4 every iteration\n";
     printSamples(s);
     const double gpuUs = median(s.gpu);
     if (gpuUs > 0.0) {
@@ -517,7 +568,7 @@ int main(int argc, char** argv) {
         std::cerr << "Kernel benchmark failed: " << error.what() << '\n'
                   << "Usage: ace-kernel-bench <copy|reduction|matmul|matmul-tiled-8|matmul-tiled-16|matmul-tiled-32> [options]\n"
                   << "  --elements N --rows N --inner N --columns N\n"
-                  << "  --warmup N --iterations N\n";
+                  << "  --warmup N --iterations N --cpu-threads N\n";
     }
     return 1;
 }
