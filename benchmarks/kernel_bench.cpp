@@ -25,6 +25,9 @@
 #ifndef ACE_MATMUL_SPIRV_PATH
 #error ACE_MATMUL_SPIRV_PATH must be defined by CMake.
 #endif
+#ifndef ACE_MATMUL_TILED_SPIRV_PATH
+#error ACE_MATMUL_TILED_SPIRV_PATH must be defined by CMake.
+#endif
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -75,12 +78,12 @@ std::uint32_t parseU32(const char* raw, const std::string& option) {
 
 Config parseArgs(int argc, char** argv) {
     if (argc < 2) {
-        throw std::invalid_argument("Usage: ace-kernel-bench <copy|reduction|matmul> [options]");
+        throw std::invalid_argument("Usage: ace-kernel-bench <copy|reduction|matmul|matmul-tiled> [options]");
     }
     Config c;
     c.kernel = argv[1];
-    if (c.kernel != "copy" && c.kernel != "reduction" && c.kernel != "matmul") {
-        throw std::invalid_argument("Kernel must be copy, reduction, or matmul");
+    if (c.kernel != "copy" && c.kernel != "reduction" && c.kernel != "matmul" && c.kernel != "matmul-tiled") {
+        throw std::invalid_argument("Kernel must be copy, reduction, matmul, or matmul-tiled");
     }
     for (int i = 2; i < argc; ++i) {
         const std::string option(argv[i]);
@@ -95,10 +98,10 @@ Config parseArgs(int argc, char** argv) {
         else throw std::invalid_argument("Unknown option: " + option);
     }
     if (c.iterations == 0U) throw std::invalid_argument("--iterations must be greater than zero");
-    if (c.kernel != "matmul" && c.elements == 0U) {
+    if (c.kernel != "matmul" && c.kernel != "matmul-tiled" && c.elements == 0U) {
         throw std::invalid_argument("--elements must be greater than zero");
     }
-    if (c.kernel == "matmul" &&
+    if ((c.kernel == "matmul" || c.kernel == "matmul-tiled") &&
         (c.rows == 0U || c.inner == 0U || c.columns == 0U)) {
         throw std::invalid_argument("Matrix dimensions must be greater than zero");
     }
@@ -343,7 +346,9 @@ void runReduction(ace::VulkanContext& context, ace::GpuProfiler& profiler, const
 }
 
 void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Config& c) {
-    constexpr std::uint32_t local = 8U;
+    const bool tiled = c.kernel == "matmul-tiled";
+    const std::uint32_t local = tiled ? 16U : 8U;
+    const std::string shaderPath = tiled ? ACE_MATMUL_TILED_SPIRV_PATH : ACE_MATMUL_SPIRV_PATH;
     const std::uint32_t m = c.rows, k = c.inner, n = c.columns;
     const std::size_t countA = checkedProduct(m, k, "matrix A");
     const std::size_t countB = checkedProduct(k, n, "matrix B");
@@ -382,7 +387,7 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     ace::Buffer readBuffer(context, bytesC, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                            hostRequired(), hostPreferred());
-    ace::ComputePipeline pipeline(context, ACE_MATMUL_SPIRV_PATH, {0, 1, 2},
+    ace::ComputePipeline pipeline(context, shaderPath, {0, 1, 2},
                                   sizeof(MatmulDimensions));
     pipeline.bindStorageBuffer(0, deviceA);
     pipeline.bindStorageBuffer(1, deviceB);
@@ -415,7 +420,8 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
 
     const double operations = 2.0 * static_cast<double>(m) *
                               static_cast<double>(n) * static_cast<double>(k);
-    std::cout << "Dimensions: " << m << 'x' << k << " * " << k << 'x' << n
+    std::cout << "Kernel variant: " << (tiled ? "tiled-16x16" : "naive-8x8")
+              << "\nDimensions: " << m << 'x' << k << " * " << k << 'x' << n
               << "\nBytes A/B/C: " << bytesA << " / " << bytesB << " / " << bytesC
               << "\nLocal size: " << local << 'x' << local
               << "\nWorkgroups: " << gx << 'x' << gy

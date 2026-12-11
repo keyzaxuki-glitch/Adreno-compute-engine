@@ -21,11 +21,13 @@
 #ifndef ACE_MATMUL_SPIRV_PATH
 #error ACE_MATMUL_SPIRV_PATH must be defined by CMake.
 #endif
+#ifndef ACE_MATMUL_TILED_SPIRV_PATH
+#error ACE_MATMUL_TILED_SPIRV_PATH must be defined by CMake.
+#endif
 
 namespace {
 
 constexpr std::uint32_t kVectorLocalSize = 64;
-constexpr std::uint32_t kMatrixLocalSize = 8;
 
 VkMemoryPropertyFlags hostRequired() {
     return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
@@ -155,7 +157,8 @@ void testReduction(ace::VulkanContext& context) {
               << groupCount << " partial sums, exact uint64 CPU total\n";
 }
 
-void testMatmul(ace::VulkanContext& context) {
+void testMatmul(ace::VulkanContext& context, const char* shaderPath,
+                const std::uint32_t localSize, const char* label) {
     constexpr std::uint32_t rows = 37;
     constexpr std::uint32_t columns = 29;
     constexpr std::uint32_t inner = 23;
@@ -205,7 +208,7 @@ void testMatmul(ace::VulkanContext& context) {
     upload(uploadA, deviceA, a.data(), bytesA);
     upload(uploadB, deviceB, b.data(), bytesB);
 
-    ace::ComputePipeline pipeline(context, ACE_MATMUL_SPIRV_PATH, {0, 1, 2},
+    ace::ComputePipeline pipeline(context, shaderPath, {0, 1, 2},
                                   3U * sizeof(std::uint32_t));
     pipeline.bindStorageBuffer(0, deviceA);
     pipeline.bindStorageBuffer(1, deviceB);
@@ -217,10 +220,8 @@ void testMatmul(ace::VulkanContext& context) {
         std::uint32_t inner;
     } dimensions{rows, columns, inner};
 
-    const std::uint32_t groupsX = (columns + kMatrixLocalSize - 1U) /
-                                  kMatrixLocalSize;
-    const std::uint32_t groupsY = (rows + kMatrixLocalSize - 1U) /
-                                  kMatrixLocalSize;
+    const std::uint32_t groupsX = (columns + localSize - 1U) / localSize;
+    const std::uint32_t groupsY = (rows + localSize - 1U) / localSize;
     pipeline.dispatch(groupsX, groupsY, 1, &dimensions, sizeof(dimensions));
 
     readback(deviceC, readbackBuffer, output.data(), bytesC);
@@ -240,7 +241,7 @@ void testMatmul(ace::VulkanContext& context) {
         }
     }
 
-    std::cout << "[PASS] matmul-naive: " << rows << 'x' << inner
+    std::cout << "[PASS] " << label << ": " << rows << 'x' << inner
               << " * " << inner << 'x' << columns
               << ", tolerance abs=" << absoluteTolerance
               << " rel=" << relativeTolerance << '\n';
@@ -258,7 +259,8 @@ int main() {
 
         testCopy(context);
         testReduction(context);
-        testMatmul(context);
+        testMatmul(context, ACE_MATMUL_SPIRV_PATH, 8U, "matmul-naive");
+        testMatmul(context, ACE_MATMUL_TILED_SPIRV_PATH, 16U, "matmul-tiled-16x16");
 
         std::cout << "All P7 kernel correctness tests passed.\n";
         return 0;
