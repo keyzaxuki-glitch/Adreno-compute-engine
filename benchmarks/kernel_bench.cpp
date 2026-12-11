@@ -2,6 +2,7 @@
 #include "ace/compute_pipeline.hpp"
 #include "ace/error.hpp"
 #include "ace/profiler.hpp"
+#include "parallel_for_rows.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -122,31 +123,6 @@ Config parseArgs(int argc, char** argv) {
     }
     if (c.cpuThreads == 0U) throw std::invalid_argument("--cpu-threads must be greater than zero");
     return c;
-}
-
-template <typename Function>
-void parallelForRows(std::uint32_t rows, std::uint32_t requestedThreads,
-                     Function&& function) {
-    if (rows == 0U) return;
-    const std::uint32_t workers = std::max(1U, std::min(rows, requestedThreads));
-    std::vector<std::thread> threads;
-    threads.reserve(workers - 1U);
-    const auto runRange = [&function](std::uint32_t first, std::uint32_t last) {
-        for (std::uint32_t row = first; row < last; ++row) function(row);
-    };
-    try {
-        for (std::uint32_t worker = 0; worker + 1U < workers; ++worker) {
-            const auto first = static_cast<std::uint32_t>((static_cast<std::uint64_t>(rows) * worker) / workers);
-            const auto last = static_cast<std::uint32_t>((static_cast<std::uint64_t>(rows) * (worker + 1U)) / workers);
-            threads.emplace_back(runRange, first, last);
-        }
-    } catch (...) {
-        for (auto& thread : threads) if (thread.joinable()) thread.join();
-        throw;
-    }
-    const auto first = static_cast<std::uint32_t>((static_cast<std::uint64_t>(rows) * (workers - 1U)) / workers);
-    runRange(first, rows);
-    for (auto& thread : threads) if (thread.joinable()) thread.join();
 }
 
 std::size_t checkedProduct(std::size_t a, std::size_t b, const char* label) {
@@ -466,7 +442,7 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
         b[i] = static_cast<float>(static_cast<int>(i % 13U) - 6) * 0.2F;
     }
     const auto referenceStart = Clock::now();
-    parallelForRows(m, c.cpuThreads, [&](std::uint32_t row) {
+    ace::benchmark::detail::parallelForRows(m, c.cpuThreads, [&](std::uint32_t row) {
         for (std::uint32_t col = 0; col < n; ++col) {
             float sum = 0.0F;
             for (std::uint32_t q = 0; q < k; ++q) {
@@ -511,7 +487,7 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
         [&] {
             constexpr float absTol = 1.0e-4F, relTol = 1.0e-4F;
             std::atomic<std::size_t> firstMismatch{countC};
-            parallelForRows(m, c.cpuThreads, [&](std::uint32_t row) {
+            ace::benchmark::detail::parallelForRows(m, c.cpuThreads, [&](std::uint32_t row) {
                 for (std::uint32_t col = 0; col < n; ++col) {
                     const std::size_t index = static_cast<std::size_t>(row) * n + col;
                     const float diff = std::fabs(output[index] - expected[index]);
