@@ -117,6 +117,24 @@ void testPublicApi() {
     }
     std::cout << "[PASS] public API upload/dispatch/download correctness\n";
 
+    expectThrows<std::invalid_argument>(
+        [&] { kernel.dispatchBatch({}); },
+        "empty dispatch batch rejected"
+    );
+    const ace::DispatchCommand repeatedDispatch{
+        ace::DispatchSize{groups, 1U, 1U}, &count, sizeof(count)
+    };
+    kernel.dispatchBatch({repeatedDispatch, repeatedDispatch, repeatedDispatch});
+    std::fill(output.begin(), output.end(), 0U);
+    engine.download(c, output.data(), bytes);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (output[i] != inputA[i] + inputB[i]) {
+            throw std::runtime_error("Batched public API result mismatch at element " +
+                                     std::to_string(i));
+        }
+    }
+    std::cout << "[PASS] three compute dispatches in one submission\n";
+
     engine.copy(a, c, bytes);
     std::vector<std::uint32_t> copied(count, 0U);
     engine.download(a, copied.data(), bytes);
