@@ -29,6 +29,9 @@ struct EngineOptions {
 };
 
 
+// Move-only handle for queued GPU work. Each in-flight submission retains
+// the engine context, pipeline, descriptor snapshot, and bound buffers until
+// its fence signals. wait() and destruction therefore preserve resource safety.
 class Submission final {
 public:
     Submission() noexcept = default;

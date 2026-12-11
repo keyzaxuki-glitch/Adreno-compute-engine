@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P1–P11 validated; P12 asynchronous dispatch implementation in progress — v0.1.0**
+> **Project status: P1–P7 and P9–P12 validated; P8 performance tuning in progress — v0.1.0**
 >
-> Baseline kernels and the synchronous public API have been validated on the physical Joyeuse Adreno 618 with Mesa Turnip 26.1.6. P10 buffer copy and P11 batched dispatch passed target validation. CI run #78 passed Development Debug and Production Release. P12 adds fence-based asynchronous submission, independent descriptor snapshots, and a target benchmark; runtime validation remains pending.
+> The synchronous and asynchronous public APIs, buffer-copy operations, batched dispatch, and baseline kernels have passed physical Joyeuse Adreno 618 validation with Mesa Turnip 26.1.6. P12 asynchronous submissions retain descriptor snapshots and referenced resources until GPU completion. P8 tiled matmul testing found 16x16 to be the leading variant across 256², 512², and 1024² workloads; broader tuning and final regression validation remain in progress.
 
 ## Hardware device selection
 
@@ -740,16 +740,18 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P7 naive FP32 matrix multiplication passed on Joyeuse / Adreno 618 (37x23 multiplied by 23x29; absolute/relative tolerance 1e-4).
 - [x] P7 vector-add regression test passed after kernel-suite integration.
 - [x] P8 copy/reduction/matmul benchmark harness with per-iteration CPU-reference validation; baseline measurements recorded on Joyeuse.
-- [ ] P8 Adreno 618 performance tuning (deferred until public transfer and dispatch APIs are validated).
+- [x] P8 tiled matmul 8x8/16x16/32x32 variants and CPU-reference tests, including non-multiple edge dimensions.
+- [x] P8 physical Adreno 618 tile sweep at 256², 512², and 1024²; 16x16 led all three sizes and remains the default candidate.
+- [ ] P8 broader Adreno tuning, larger matrices, and final repeatability checks.
 - [x] P9 reusable Engine/StorageBuffer/ComputeKernel API and installed ACE::Core CMake package.
 - [x] P9 independent consumer compiles against the installed package in Development Debug and Production Release CI.
 - [x] P9 public API runtime smoke test on Joyeuse / Adreno 618 (confirmed passing).
 
 - [x] P10 synchronous GPU buffer-to-buffer copy API implemented and validated on Joyeuse; CI run #67 passed Development Debug and Production Release.
 
-**Current phase: P12 — asynchronous compute submission.**
+**Current phase: P8 — matmul performance tuning and regression hardening.**
 
-P9 through P11 are complete: public API runtime tests, synchronous GPU copy, and batched dispatch passed on Joyeuse / Adreno 618. GitHub Actions run #78 passed both Development Debug and Production Release configure/build/install jobs, including the independent consumer build. CI does not execute physical-GPU tests. P12 adds fence-based asynchronous submissions; its API tests, CI, and physical-device validation must pass before performance tuning resumes. P8 kernel optimization remains deferred.
+P9 through P12 are implemented and have passed physical Joyeuse / Adreno 618 API validation. The P12 asynchronous benchmark measured a 1.55x batch-throughput improvement over sequential dispatch for the tested vector-add workload; this reflects submission/overlap behavior, not a 1.55x faster shader. P8 tile-size sweep results favor 16x16 over 8x8 and 32x32 at the measured sizes. Host CI validates compilation and package integration but does not execute physical-GPU tests. The current branch is adding device-limit guards and further async lifecycle coverage before the next target regression run.
 
 The P1–P7 baseline smoke tests and kernel correctness tests have target coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
 

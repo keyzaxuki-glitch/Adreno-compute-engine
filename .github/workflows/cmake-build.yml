@@ -50,6 +50,10 @@ jobs:
       - name: Build
         run: cmake --build build --parallel 2
 
+      - name: Run CPU-only parallel row tests
+        if: matrix.name == 'Development Debug'
+        run: ctest --test-dir build --output-on-failure -R ace-parallel-for-rows
+
       - name: Install ACE package
         run: cmake --install build --prefix "$RUNNER_TEMP/ace-install"
 

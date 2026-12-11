@@ -129,7 +129,9 @@ if(ACE_BUILD_COMPUTE_TEST)
     ace_compile_shader(copy)
     ace_compile_shader(reduction)
     ace_compile_shader(matmul_naive)
+    ace_compile_shader(matmul_tiled_8)
     ace_compile_shader(matmul_tiled)
+    ace_compile_shader(matmul_tiled_32)
     add_custom_target(ace-shaders DEPENDS ${ACE_SHADER_OUTPUTS})
 
     add_executable(ace-vector-add-test tests/vector_add.cpp)
@@ -155,18 +157,37 @@ if(ACE_BUILD_COMPUTE_TEST)
         ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
         ACE_MATMUL_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_naive.spv"
+        ACE_MATMUL_TILED_8_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_8.spv"
         ACE_MATMUL_TILED_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled.spv"
+        ACE_MATMUL_TILED_32_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_32.spv"
     )
     ace_apply_build_settings(ace-kernel-test)
 
+    find_package(Threads REQUIRED)
+
+    add_executable(ace-parallel-for-rows-test tests/parallel_for_rows.cpp)
+    target_include_directories(ace-parallel-for-rows-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+    )
+    target_link_libraries(ace-parallel-for-rows-test PRIVATE Threads::Threads)
+    ace_apply_build_settings(ace-parallel-for-rows-test)
+
+    enable_testing()
+    add_test(
+        NAME ace-parallel-for-rows
+        COMMAND $<TARGET_FILE:ace-parallel-for-rows-test>
+    )
+
     add_executable(ace-kernel-bench benchmarks/kernel_bench.cpp)
     add_dependencies(ace-kernel-bench ace-shaders)
-    target_link_libraries(ace-kernel-bench PRIVATE ace_core)
+    target_link_libraries(ace-kernel-bench PRIVATE ace_core Threads::Threads)
     target_compile_definitions(ace-kernel-bench PRIVATE
         ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
         ACE_MATMUL_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_naive.spv"
+        ACE_MATMUL_TILED_8_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_8.spv"
         ACE_MATMUL_TILED_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled.spv"
+        ACE_MATMUL_TILED_32_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_32.spv"
     )
     ace_apply_build_settings(ace-kernel-bench)
 

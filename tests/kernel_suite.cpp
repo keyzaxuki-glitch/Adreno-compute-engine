@@ -21,13 +21,52 @@
 #ifndef ACE_MATMUL_SPIRV_PATH
 #error ACE_MATMUL_SPIRV_PATH must be defined by CMake.
 #endif
+#ifndef ACE_MATMUL_TILED_8_SPIRV_PATH
+#error ACE_MATMUL_TILED_8_SPIRV_PATH must be defined by CMake.
+#endif
 #ifndef ACE_MATMUL_TILED_SPIRV_PATH
 #error ACE_MATMUL_TILED_SPIRV_PATH must be defined by CMake.
+#endif
+#ifndef ACE_MATMUL_TILED_32_SPIRV_PATH
+#error ACE_MATMUL_TILED_32_SPIRV_PATH must be defined by CMake.
 #endif
 
 namespace {
 
 constexpr std::uint32_t kVectorLocalSize = 64;
+
+std::string matmulCapabilityIssue(const ace::VulkanContext& context,
+                                  const std::uint32_t tileSize,
+                                  const bool usesSharedMemory,
+                                  const std::uint32_t groupsX,
+                                  const std::uint32_t groupsY) {
+    const auto& limits = context.deviceInfo().properties.limits;
+    if (tileSize > limits.maxComputeWorkGroupSize[0] ||
+        tileSize > limits.maxComputeWorkGroupSize[1] ||
+        limits.maxComputeWorkGroupSize[2] < 1U) {
+        return "local workgroup dimensions exceed device limits";
+    }
+
+    const std::uint64_t invocations =
+        static_cast<std::uint64_t>(tileSize) * tileSize;
+    if (invocations > limits.maxComputeWorkGroupInvocations) {
+        return "local invocation count exceeds maxComputeWorkGroupInvocations";
+    }
+
+    if (usesSharedMemory) {
+        const std::uint64_t sharedBytes = 2ULL * tileSize * tileSize * sizeof(float);
+        if (sharedBytes > limits.maxComputeSharedMemorySize) {
+            return "shared-memory requirement exceeds maxComputeSharedMemorySize";
+        }
+    }
+
+    if (groupsX > limits.maxComputeWorkGroupCount[0] ||
+        groupsY > limits.maxComputeWorkGroupCount[1] ||
+        1U > limits.maxComputeWorkGroupCount[2]) {
+        return "dispatch dimensions exceed maxComputeWorkGroupCount";
+    }
+    return {};
+}
 
 VkMemoryPropertyFlags hostRequired() {
     return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
@@ -162,6 +201,16 @@ void testMatmul(ace::VulkanContext& context, const char* shaderPath,
     constexpr std::uint32_t rows = 37;
     constexpr std::uint32_t columns = 29;
     constexpr std::uint32_t inner = 23;
+    const std::uint32_t groupsX = (columns + localSize - 1U) / localSize;
+    const std::uint32_t groupsY = (rows + localSize - 1U) / localSize;
+    const bool tiled = std::string(label).find("matmul-tiled-") == 0U;
+    const std::string capabilityIssue =
+        matmulCapabilityIssue(context, localSize, tiled, groupsX, groupsY);
+    if (!capabilityIssue.empty()) {
+        std::cout << "[SKIP] " << label << ": " << capabilityIssue << '\n';
+        return;
+    }
+
     const std::size_t countA = static_cast<std::size_t>(rows) * inner;
     const std::size_t countB = static_cast<std::size_t>(inner) * columns;
     const std::size_t countC = static_cast<std::size_t>(rows) * columns;
@@ -220,8 +269,6 @@ void testMatmul(ace::VulkanContext& context, const char* shaderPath,
         std::uint32_t inner;
     } dimensions{rows, columns, inner};
 
-    const std::uint32_t groupsX = (columns + localSize - 1U) / localSize;
-    const std::uint32_t groupsY = (rows + localSize - 1U) / localSize;
     pipeline.dispatch(groupsX, groupsY, 1, &dimensions, sizeof(dimensions));
 
     readback(deviceC, readbackBuffer, output.data(), bytesC);
@@ -260,7 +307,9 @@ int main() {
         testCopy(context);
         testReduction(context);
         testMatmul(context, ACE_MATMUL_SPIRV_PATH, 8U, "matmul-naive");
+        testMatmul(context, ACE_MATMUL_TILED_8_SPIRV_PATH, 8U, "matmul-tiled-8x8");
         testMatmul(context, ACE_MATMUL_TILED_SPIRV_PATH, 16U, "matmul-tiled-16x16");
+        testMatmul(context, ACE_MATMUL_TILED_32_SPIRV_PATH, 32U, "matmul-tiled-32x32");
 
         std::cout << "All P7 kernel correctness tests passed.\n";
         return 0;

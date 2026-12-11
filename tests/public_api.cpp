@@ -267,10 +267,42 @@ void testAsynchronousApi() {
     }
     moved.wait();
     moved.wait();
-    second.wait();
-    if (!moved.isComplete() || !second.isComplete()) {
-        throw std::runtime_error("A waited submission did not report completion.");
+
+    // Poll before waiting: either result is valid, and a not-yet-complete
+    // submission must remain usable until wait() completes it.
+    const bool secondCompletedByPoll = second.isComplete();
+    if (!secondCompletedByPoll) {
+        second.wait();
     }
+    if (!moved.isComplete() || !second.isComplete()) {
+        throw std::runtime_error("A completed submission did not report completion.");
+    }
+    std::cout << "[PASS] asynchronous completion polling and idempotent wait\n";
+
+    // Move assignment must retire the destination's previous in-flight work
+    // before taking ownership of the source submission.
+    kernel.bindStorageBuffer(2U, c);
+    auto moveSource = kernel.dispatchAsync({groups, 1U, 1U}, &count, sizeof(count));
+    kernel.bindStorageBuffer(2U, d);
+    auto moveDestination = kernel.dispatchAsync({groups, 1U, 1U}, &count, sizeof(count));
+    moveDestination = std::move(moveSource);
+    if (moveSource.valid() || !moveDestination.valid()) {
+        throw std::runtime_error("Submission move assignment did not transfer ownership.");
+    }
+    moveDestination.wait();
+    if (!moveDestination.isComplete()) {
+        throw std::runtime_error("Move-assigned submission did not complete.");
+    }
+    engine.download(c, outputC.data(), bytes);
+    engine.download(d, outputD.data(), bytes);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint32_t expected = inputA[i] + inputB[i];
+        if (outputC[i] != expected || outputD[i] != expected) {
+            throw std::runtime_error("Submission move-assignment output mismatch at element " +
+                                     std::to_string(i));
+        }
+    }
+    std::cout << "[PASS] submission move assignment safely retires and transfers in-flight work\n";
 
     engine.download(c, outputC.data(), bytes);
     engine.download(d, outputD.data(), bytes);
