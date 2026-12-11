@@ -254,10 +254,22 @@ DeviceSummary Engine::deviceSummary() const {
     summary.apiVersion = info.properties.apiVersion;
     summary.maxComputeSharedMemoryBytes =
         info.properties.limits.maxComputeSharedMemorySize;
+    for (std::size_t axis = 0; axis < 3U; ++axis) {
+        summary.maxComputeWorkGroupCount[axis] =
+            info.properties.limits.maxComputeWorkGroupCount[axis];
+        summary.maxComputeWorkGroupSize[axis] =
+            info.properties.limits.maxComputeWorkGroupSize[axis];
+    }
+    summary.maxComputeWorkGroupInvocations =
+        info.properties.limits.maxComputeWorkGroupInvocations;
+    summary.maxPushConstantsBytes =
+        info.properties.limits.maxPushConstantsSize;
     summary.maxStorageBufferBytes =
         info.properties.limits.maxStorageBufferRange;
-    summary.gpuTimestampsAvailable =
-        info.computeQueue.timestampValidBits > 0U;
+    summary.computeQueueFamilyIndex = info.computeQueue.familyIndex;
+    summary.computeQueueCount = info.computeQueue.queueCount;
+    summary.timestampValidBits = info.computeQueue.timestampValidBits;
+    summary.gpuTimestampsAvailable = summary.timestampValidBits > 0U;
     const auto& diagnostics = state_->context.diagnostics();
     summary.validationLayerAvailable = diagnostics.validationLayerAvailable;
     summary.validationEnabled = diagnostics.validationEnabled;
