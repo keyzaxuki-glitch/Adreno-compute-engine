@@ -143,7 +143,7 @@ int main(int argc, char** argv) {
                   << "Bytes per buffer: " << bytes << '\n'
                   << "Warm-up iterations: " << config.warmup << '\n'
                   << "Measured iterations: " << config.iterations << '\n'
-                  << "Synchronous mode: submit one dispatch and wait each iteration\n'
+                  << "Synchronous mode: submit one dispatch and wait each iteration\n"
                   << "Asynchronous mode: queue all dispatches, then wait for completion\n";
 
         for (std::uint32_t i = 0; i < config.warmup; ++i) {
