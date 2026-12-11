@@ -121,6 +121,13 @@ public:
     void download(const StorageBuffer& source, void* destination,
                   std::uint64_t byteCount, std::uint64_t sourceOffset = 0) const;
 
+    // Synchronous device-to-device copy. ACE inserts broad memory dependencies
+    // around the transfer so prior GPU writes are visible and later GPU/host
+    // consumers observe the copied range. Offsets and size must be 4-byte aligned.
+    void copy(const StorageBuffer& destination, const StorageBuffer& source,
+              std::uint64_t byteCount, std::uint64_t sourceOffset = 0,
+              std::uint64_t destinationOffset = 0) const;
+
 private:
     std::shared_ptr<detail::EngineState> state_;
 };
