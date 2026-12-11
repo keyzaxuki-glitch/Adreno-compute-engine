@@ -742,16 +742,18 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P8 copy/reduction/matmul benchmark harness with per-iteration CPU-reference validation; baseline measurements recorded on Joyeuse.
 - [x] P8 tiled matmul 8x8/16x16/32x32 variants and CPU-reference tests, including non-multiple edge dimensions.
 - [x] P8 physical Adreno 618 tile sweep at 256², 512², and 1024²; 16x16 led all three sizes and remains the default candidate.
-- [ ] P8 broader Adreno tuning, larger matrices, and final repeatability checks.
+- [x] P8 larger tiled-matmul correctness and benchmark runs at 1536² and 1792² on Joyeuse; 16x16 remains the measured baseline.
+- [ ] P8 broader workload/thermal repeatability sweep.
 - [x] P9 reusable Engine/StorageBuffer/ComputeKernel API and installed ACE::Core CMake package.
 - [x] P9 independent consumer compiles against the installed package in Development Debug and Production Release CI.
 - [x] P9 public API runtime smoke test on Joyeuse / Adreno 618 (confirmed passing).
 
 - [x] P10 synchronous GPU buffer-to-buffer copy API implemented and validated on Joyeuse; CI run #67 passed Development Debug and Production Release.
+- [ ] P13 public DeviceSummary capability fields and contract checks implemented; CI and physical Joyeuse runtime validation pending.
 
-**Current phase: P8 — matmul performance tuning and regression hardening.**
+**Current phase: P13 — public device capability reporting and API hardening.**
 
-P9 through P12 are implemented and have passed physical Joyeuse / Adreno 618 API validation. The P12 asynchronous benchmark measured a 1.55x batch-throughput improvement over sequential dispatch for the tested vector-add workload; this reflects submission/overlap behavior, not a 1.55x faster shader. P8 tile-size sweep results favor 16x16 over 8x8 and 32x32 at the measured sizes. Host CI validates compilation and package integration but does not execute physical-GPU tests. The current branch is adding device-limit guards and further async lifecycle coverage before the next target regression run.
+P9 through P12 are implemented and have passed physical Joyeuse / Adreno 618 API validation. The P12 asynchronous benchmark measured a 1.55x batch-throughput improvement over sequential dispatch for the tested vector-add workload; this reflects submission/overlap behavior, not a 1.55x faster shader. P8 tile-size sweep results favor 16x16 over 8x8 and 32x32; larger 1536² and 1792² runs also passed the CPU-reference check. P13 exposes queried compute workgroup limits, invocation count, push-constant and storage-buffer limits, compute queue metadata, and timestamp-valid bits through DeviceSummary. CI validates compilation and package integration but does not execute physical-GPU tests.
 
 The P1–P7 baseline smoke tests and kernel correctness tests have target coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
 
@@ -948,6 +950,28 @@ cmake --build --preset performance --target ace-async-dispatch-bench --parallel 
 The dedicated `performance` preset keeps Release binaries separate from Development and Production directories. CI also compiles this Release benchmark target. The benchmark validates the result after each mode and reports synchronous per-dispatch latency, asynchronous CPU enqueue latency, queue/fence completion time, amortized completion time, and batch throughput. Run it with the same workload and similar thermal conditions when comparing revisions. It measures API/queue behavior, not shader-only execution time.
 
 P12 is complete only after Development/Production CI, public API runtime tests, asynchronous lifetime tests, and the physical Joyeuse benchmark/test run succeed. Do not begin kernel performance tuning before that acceptance gate.
+
+
+## P13 public Vulkan compute-device capabilities
+
+The public `Engine::deviceSummary()` report exposes the selected device's queried compute limits and queue metadata without exposing Vulkan handles:
+
+- Maximum workgroup count and local workgroup size for each axis.
+- Maximum compute invocations per workgroup and shared-memory bytes.
+- Maximum push-constant bytes and storage-buffer range.
+- Compute queue-family index/count and timestamp-valid bits.
+- GPU timestamp availability, derived from nonzero timestamp-valid bits.
+
+These values come from the physical-device properties and selected compute queue already queried during engine initialization. P13 does not enable new Vulkan features or change dispatch behavior.
+
+Validate on Joyeuse after building the Development configuration:
+
+```sh
+./scripts/ace-dev.sh build
+./scripts/ace-dev.sh public-api-test
+```
+
+The public API test checks that mandatory limits are nonzero, all three workgroup axes are populated, and timestamp availability agrees with timestamp-valid bits. Host CI compilation does not replace this physical-device runtime test.
 
 ## Development and production mode
 
