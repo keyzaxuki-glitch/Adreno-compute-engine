@@ -1,5 +1,6 @@
 #include "ace/engine.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <iostream>
