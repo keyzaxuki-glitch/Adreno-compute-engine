@@ -52,24 +52,7 @@ jobs:
 
       - name: Run CPU-only parallel row tests
         if: matrix.name == 'Development Debug'
-        run: ctest --test-dir build --output-on-failure -R '^ace-parallel-for-rows        run: cmake --install build --prefix "$RUNNER_TEMP/ace-install"
-
-      - name: Configure external consumer
-        run: >
-          cmake -S examples/consumer -B build-consumer -G Ninja
-          -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/ace-install"
-
-      - name: Build external consumer
-        run: cmake --build build-consumer --parallel 2
-
-      - name: Configure performance preset
-        if: matrix.name == 'Production Release'
-        run: cmake --preset performance
-
-      - name: Build Release async benchmark
-        if: matrix.name == 'Production Release'
-        run: cmake --build --preset performance --target ace-async-dispatch-bench --parallel 2
-
+        run: ctest --test-dir build --output-on-failure -R ace-parallel-for-rows
 
       - name: Install ACE package
         run: cmake --install build --prefix "$RUNNER_TEMP/ace-install"
