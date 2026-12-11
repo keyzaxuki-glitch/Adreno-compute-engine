@@ -175,6 +175,14 @@ if(ACE_BUILD_COMPUTE_TEST)
     )
     ace_apply_build_settings(ace-public-api-test)
 
+    add_executable(ace-async-dispatch-bench benchmarks/async_dispatch_bench.cpp)
+    add_dependencies(ace-async-dispatch-bench ace-shaders)
+    target_link_libraries(ace-async-dispatch-bench PRIVATE ACE::Core)
+    target_compile_definitions(ace-async-dispatch-bench PRIVATE
+        ACE_VECTOR_ADD_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/vector_add.spv"
+    )
+    ace_apply_build_settings(ace-async-dispatch-bench)
+
     if(ACE_BUILD_EXAMPLES)
         add_executable(ace-vector-add-example examples/vector_add.cpp)
         add_dependencies(ace-vector-add-example ace-shaders)
@@ -222,6 +230,7 @@ endif()
 if(ACE_BUILD_COMPUTE_TEST)
     install(TARGETS ace-vector-add-test ace-vector-add-bench ace-kernel-test
                     ace-kernel-bench ace-public-api-test
+                    ace-async-dispatch-bench
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES ${ACE_SHADER_OUTPUTS}
             DESTINATION ${CMAKE_INSTALL_DATADIR}/ace/shaders)

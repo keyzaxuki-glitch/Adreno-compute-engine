@@ -595,6 +595,8 @@ void VulkanContext::initialize() {
 
 void VulkanContext::shutdown() noexcept {
     if (device_ != VK_NULL_HANDLE) {
+        // Prevent queue submission or command-pool mutation during teardown.
+        std::lock_guard<std::mutex> lock(queueMutex_);
         const VkResult idleResult = vkDeviceWaitIdle(device_);
         if (idleResult != VK_SUCCESS) {
             std::cerr << "[ACE] vkDeviceWaitIdle during shutdown failed: "
@@ -656,7 +658,87 @@ VkPhysicalDevice VulkanContext::physicalDevice() const noexcept {
     return physicalDevice_;
 }
 
-void VulkanContext::submitCommands(
+VulkanSubmission::VulkanSubmission(
+    VulkanContext* context,
+    const VkCommandBuffer commandBuffer,
+    const VkFence fence
+) noexcept
+    : context_(context), commandBuffer_(commandBuffer), fence_(fence) {}
+
+VulkanSubmission::~VulkanSubmission() noexcept {
+    resetNoThrow();
+}
+
+VulkanSubmission::VulkanSubmission(VulkanSubmission&& other) noexcept
+    : context_(other.context_),
+      commandBuffer_(other.commandBuffer_),
+      fence_(other.fence_) {
+    other.context_ = nullptr;
+    other.commandBuffer_ = VK_NULL_HANDLE;
+    other.fence_ = VK_NULL_HANDLE;
+}
+
+VulkanSubmission& VulkanSubmission::operator=(VulkanSubmission&& other) noexcept {
+    if (this != &other) {
+        resetNoThrow();
+        context_ = other.context_;
+        commandBuffer_ = other.commandBuffer_;
+        fence_ = other.fence_;
+        other.context_ = nullptr;
+        other.commandBuffer_ = VK_NULL_HANDLE;
+        other.fence_ = VK_NULL_HANDLE;
+    }
+    return *this;
+}
+
+bool VulkanSubmission::valid() const noexcept {
+    return context_ != nullptr && commandBuffer_ != VK_NULL_HANDLE &&
+           fence_ != VK_NULL_HANDLE;
+}
+
+void VulkanSubmission::wait() {
+    if (!valid()) return;
+    context_->waitSubmission(fence_);
+    context_->releaseSubmission(commandBuffer_, fence_);
+    context_ = nullptr;
+    commandBuffer_ = VK_NULL_HANDLE;
+    fence_ = VK_NULL_HANDLE;
+}
+
+bool VulkanSubmission::isComplete() {
+    if (!valid()) return true;
+    if (!context_->querySubmission(fence_)) return false;
+    context_->releaseSubmission(commandBuffer_, fence_);
+    context_ = nullptr;
+    commandBuffer_ = VK_NULL_HANDLE;
+    fence_ = VK_NULL_HANDLE;
+    return true;
+}
+
+void VulkanSubmission::resetNoThrow() noexcept {
+    if (!valid()) return;
+    try {
+        wait();
+    } catch (const std::exception& error) {
+        std::cerr << "[ACE] Waiting for Vulkan submission during destruction failed: "
+                  << error.what() << '\n';
+        if (context_ != nullptr) {
+            context_->releaseSubmission(commandBuffer_, fence_);
+        }
+        context_ = nullptr;
+        commandBuffer_ = VK_NULL_HANDLE;
+        fence_ = VK_NULL_HANDLE;
+    } catch (...) {
+        if (context_ != nullptr) {
+            context_->releaseSubmission(commandBuffer_, fence_);
+        }
+        context_ = nullptr;
+        commandBuffer_ = VK_NULL_HANDLE;
+        fence_ = VK_NULL_HANDLE;
+    }
+}
+
+VulkanSubmission VulkanContext::submitCommandsAsync(
     const std::function<void(VkCommandBuffer)>& record
 ) {
     if (device_ == VK_NULL_HANDLE || commandPool_ == VK_NULL_HANDLE ||
@@ -667,27 +749,8 @@ void VulkanContext::submitCommands(
         throw std::invalid_argument("Command recording callback must not be empty.");
     }
 
-    // Vulkan requires external synchronization for command-pool and queue use.
-    std::lock_guard<std::mutex> lock(queueMutex_);
-
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
-    bool submitted = false;
-
-    const auto cleanup = [&]() noexcept {
-        if (submitted) {
-            (void)vkDeviceWaitIdle(device_);
-            submitted = false;
-        }
-        if (fence != VK_NULL_HANDLE) {
-            vkDestroyFence(device_, fence, nullptr);
-            fence = VK_NULL_HANDLE;
-        }
-        if (commandBuffer != VK_NULL_HANDLE) {
-            vkFreeCommandBuffers(device_, commandPool_, 1, &commandBuffer);
-            commandBuffer = VK_NULL_HANDLE;
-        }
-    };
 
     try {
         VkCommandBufferAllocateInfo allocateInfo{};
@@ -696,10 +759,13 @@ void VulkanContext::submitCommands(
         allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocateInfo.commandBufferCount = 1;
 
-        checkVk(
-            vkAllocateCommandBuffers(device_, &allocateInfo, &commandBuffer),
-            "vkAllocateCommandBuffers"
-        );
+        {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            checkVk(
+                vkAllocateCommandBuffers(device_, &allocateInfo, &commandBuffer),
+                "vkAllocateCommandBuffers"
+            );
+        }
 
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -721,24 +787,68 @@ void VulkanContext::submitCommands(
         submitInfo.commandBufferCount = 1;
         submitInfo.pCommandBuffers = &commandBuffer;
 
-        checkVk(vkQueueSubmit(computeQueue_, 1, &submitInfo, fence),
-                "vkQueueSubmit");
-        submitted = true;
+        {
+            // VkQueue is externally synchronized, but the GPU is not waited here.
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            checkVk(vkQueueSubmit(computeQueue_, 1, &submitInfo, fence),
+                    "vkQueueSubmit");
+        }
 
-        checkVk(
-            vkWaitForFences(
-                device_, 1, &fence, VK_TRUE,
-                std::numeric_limits<std::uint64_t>::max()
-            ),
-            "vkWaitForFences"
-        );
-        submitted = false;
+        return VulkanSubmission(this, commandBuffer, fence);
     } catch (...) {
-        cleanup();
+        if (fence != VK_NULL_HANDLE) {
+            vkDestroyFence(device_, fence, nullptr);
+        }
+        if (commandBuffer != VK_NULL_HANDLE) {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            vkFreeCommandBuffers(device_, commandPool_, 1, &commandBuffer);
+        }
         throw;
     }
+}
 
-    cleanup();
+void VulkanContext::submitCommands(
+    const std::function<void(VkCommandBuffer)>& record
+) {
+    auto submission = submitCommandsAsync(record);
+    submission.wait();
+}
+
+void VulkanContext::waitSubmission(const VkFence fence) {
+    if (device_ == VK_NULL_HANDLE || fence == VK_NULL_HANDLE) {
+        throw std::logic_error("Cannot wait on an invalid Vulkan submission.");
+    }
+    checkVk(
+        vkWaitForFences(
+            device_, 1, &fence, VK_TRUE,
+            std::numeric_limits<std::uint64_t>::max()
+        ),
+        "vkWaitForFences"
+    );
+}
+
+bool VulkanContext::querySubmission(const VkFence fence) {
+    if (device_ == VK_NULL_HANDLE || fence == VK_NULL_HANDLE) {
+        throw std::logic_error("Cannot query an invalid Vulkan submission.");
+    }
+    const VkResult status = vkGetFenceStatus(device_, fence);
+    if (status == VK_NOT_READY) return false;
+    checkVk(status, "vkGetFenceStatus");
+    return true;
+}
+
+void VulkanContext::releaseSubmission(
+    const VkCommandBuffer commandBuffer,
+    const VkFence fence
+) noexcept {
+    if (device_ == VK_NULL_HANDLE) return;
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (fence != VK_NULL_HANDLE) {
+        vkDestroyFence(device_, fence, nullptr);
+    }
+    if (commandBuffer != VK_NULL_HANDLE && commandPool_ != VK_NULL_HANDLE) {
+        vkFreeCommandBuffers(device_, commandPool_, 1, &commandBuffer);
+    }
 }
 
 void VulkanContext::copyBuffer(

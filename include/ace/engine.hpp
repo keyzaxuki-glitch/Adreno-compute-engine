@@ -15,6 +15,7 @@ namespace ace {
 
 namespace detail {
 struct EngineState;
+struct SubmissionState;
 }
 
 class Buffer;
@@ -27,6 +28,34 @@ struct EngineOptions {
     bool enableDebugUtils = true;
 };
 
+
+class Submission final {
+public:
+    Submission() noexcept = default;
+    ~Submission();
+
+    Submission(Submission&& other) noexcept;
+    Submission& operator=(Submission&& other) noexcept;
+
+    Submission(const Submission&) = delete;
+    Submission& operator=(const Submission&) = delete;
+
+    // Blocks until GPU completion. Repeated calls are harmless.
+    void wait();
+
+    // Non-blocking fence poll. Completed submissions release their retained
+    // descriptor snapshot and GPU resources immediately.
+    bool isComplete();
+
+    // True while this object owns a submission, including after completion.
+    bool valid() const noexcept;
+
+private:
+    friend class ComputeKernel;
+    explicit Submission(std::unique_ptr<detail::SubmissionState> state) noexcept;
+
+    std::unique_ptr<detail::SubmissionState> state_;
+};
 
 struct DeviceSummary {
     std::string name;
@@ -64,7 +93,7 @@ private:
 
     // implementation_ must be destroyed before state_ releases the Vulkan context.
     std::shared_ptr<detail::EngineState> state_;
-    std::unique_ptr<Buffer> implementation_;
+    std::shared_ptr<Buffer> implementation_;
     std::uint64_t sizeBytes_ = 0;
 };
 
@@ -83,8 +112,17 @@ public:
                   std::uint32_t pushConstantBytes = 0);
 
     // Records all commands into one command buffer and submits once.
-    // Execution is synchronous; bound buffers must remain alive until return.
+    // Execution is synchronous.
     void dispatchBatch(const std::vector<DispatchCommand>& commands);
+
+    // Queues a dispatch and returns immediately. Each submission snapshots
+    // descriptor bindings and retains every referenced buffer until completion.
+    Submission dispatchAsync(DispatchSize groups,
+                             const void* pushConstants = nullptr,
+                             std::uint32_t pushConstantBytes = 0);
+    Submission dispatchBatchAsync(
+        const std::vector<DispatchCommand>& commands
+    );
 
 private:
     friend class Engine;
@@ -95,7 +133,7 @@ private:
                   std::uint32_t pushConstantBytes);
 
     std::shared_ptr<detail::EngineState> state_;
-    std::unique_ptr<ComputePipeline> implementation_;
+    std::shared_ptr<ComputePipeline> implementation_;
 };
 
 class Engine final {

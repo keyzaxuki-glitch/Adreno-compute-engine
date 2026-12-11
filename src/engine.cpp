@@ -17,9 +17,46 @@ struct EngineState {
     VulkanContext context;
 };
 
+struct SubmissionState {
+    std::shared_ptr<EngineState> engine;
+    std::shared_ptr<ComputePipeline> pipeline;
+    std::shared_ptr<void> descriptorLifetime;
+    VulkanSubmission pending;
+    bool completed = false;
+};
+
 } // namespace ace::detail
 
 namespace ace {
+
+Submission::Submission(
+    std::unique_ptr<detail::SubmissionState> state
+) noexcept
+    : state_(std::move(state)) {}
+
+Submission::~Submission() = default;
+Submission::Submission(Submission&& other) noexcept = default;
+Submission& Submission::operator=(Submission&& other) noexcept = default;
+
+void Submission::wait() {
+    if (!state_ || state_->completed) return;
+    state_->pending.wait();
+    state_->completed = true;
+    state_->descriptorLifetime.reset();
+}
+
+bool Submission::isComplete() {
+    if (!state_ || state_->completed) return true;
+    if (!state_->pending.isComplete()) return false;
+    state_->completed = true;
+    state_->descriptorLifetime.reset();
+    return true;
+}
+
+bool Submission::valid() const noexcept {
+    return state_ != nullptr;
+}
+
 namespace {
 
 void validateRange(std::uint64_t total, std::uint64_t offset,
@@ -60,7 +97,7 @@ StorageBuffer::StorageBuffer(std::shared_ptr<detail::EngineState> state,
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
         VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    implementation_ = std::make_unique<Buffer>(
+    implementation_ = std::make_shared<Buffer>(
         state_->context, static_cast<VkDeviceSize>(sizeBytes_), usage,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
     );
@@ -105,7 +142,7 @@ ComputeKernel::ComputeKernel(
     if (!state_) {
         throw std::invalid_argument("ComputeKernel requires a valid engine.");
     }
-    implementation_ = std::make_unique<ComputePipeline>(
+    implementation_ = std::make_shared<ComputePipeline>(
         state_->context, spirvPath, std::move(storageBindings), pushConstantBytes
     );
 }
@@ -135,7 +172,7 @@ void ComputeKernel::bindStorageBuffer(const std::uint32_t binding,
         throw std::invalid_argument("Cannot bind an empty storage buffer.");
     }
     validateBufferOwner(state_, buffer.state_, "ComputeKernel");
-    implementation_->bindStorageBuffer(binding, *buffer.implementation_);
+    implementation_->bindStorageBuffer(binding, buffer.implementation_);
 }
 
 void ComputeKernel::dispatch(const DispatchSize groups,
@@ -155,6 +192,40 @@ void ComputeKernel::dispatchBatch(
     }
 
     implementation_->dispatchBatch(commands);
+}
+
+Submission ComputeKernel::dispatchAsync(
+    const DispatchSize groups,
+    const void* pushConstants,
+    const std::uint32_t pushConstantBytes
+) {
+    return dispatchBatchAsync({
+        DispatchCommand{groups, pushConstants, pushConstantBytes}
+    });
+}
+
+Submission ComputeKernel::dispatchBatchAsync(
+    const std::vector<DispatchCommand>& commands
+) {
+    if (!implementation_) {
+        throw std::logic_error("ComputeKernel is empty.");
+    }
+    if (commands.empty()) {
+        throw std::invalid_argument(
+            "ComputeKernel::dispatchBatchAsync requires at least one command."
+        );
+    }
+
+    auto pipeline = implementation_;
+    std::shared_ptr<void> descriptorLifetime;
+    auto pending = pipeline->dispatchBatchAsync(commands, descriptorLifetime);
+
+    auto submission = std::make_unique<detail::SubmissionState>();
+    submission->engine = state_;
+    submission->pipeline = std::move(pipeline);
+    submission->descriptorLifetime = std::move(descriptorLifetime);
+    submission->pending = std::move(pending);
+    return Submission(std::move(submission));
 }
 
 Engine::Engine(const EngineOptions& options) {

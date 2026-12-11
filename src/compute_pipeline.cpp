@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -244,7 +246,47 @@ void ComputePipeline::release() noexcept {
     context_ = nullptr;
 }
 
+struct ComputePipeline::DescriptorSnapshot {
+    VkDevice device = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    std::vector<std::shared_ptr<Buffer>> buffers;
+
+    ~DescriptorSnapshot() {
+        if (device != VK_NULL_HANDLE && pool != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device, pool, nullptr);
+        }
+    }
+};
+
 void ComputePipeline::bindStorageBuffer(
+    const std::uint32_t binding,
+    const Buffer& buffer,
+    const VkDeviceSize offset,
+    const VkDeviceSize requestedRange
+) {
+    std::lock_guard<std::mutex> lock(descriptorMutex_);
+    bindStorageBufferLocked(binding, buffer, offset, requestedRange);
+    retainedBuffers_.erase(binding);
+}
+
+void ComputePipeline::bindStorageBuffer(
+    const std::uint32_t binding,
+    std::shared_ptr<Buffer> buffer,
+    const VkDeviceSize offset,
+    const VkDeviceSize requestedRange
+) {
+    if (!buffer) {
+        throw std::invalid_argument("Descriptor buffer shared pointer must not be null.");
+    }
+    std::lock_guard<std::mutex> lock(descriptorMutex_);
+    bindStorageBufferLocked(binding, *buffer, offset, requestedRange);
+    const VkDeviceSize range = requestedRange == VK_WHOLE_SIZE
+        ? buffer->size_ - offset : requestedRange;
+    retainedBuffers_[binding] = BoundBuffer{std::move(buffer), offset, range};
+}
+
+void ComputePipeline::bindStorageBufferLocked(
     const std::uint32_t binding,
     const Buffer& buffer,
     const VkDeviceSize offset,
@@ -308,8 +350,106 @@ void ComputePipeline::bindStorageBuffer(
     boundBindings_.insert(binding);
 }
 
+std::shared_ptr<ComputePipeline::DescriptorSnapshot>
+ComputePipeline::makeDescriptorSnapshot() {
+    if (context_ == nullptr || context_->device() == VK_NULL_HANDLE) {
+        throw std::logic_error("ComputePipeline is not initialized.");
+    }
+    if (boundBindings_.size() != storageBindings_.size()) {
+        throw std::logic_error(
+            "All storage-buffer descriptor bindings must be populated before dispatch."
+        );
+    }
+
+    auto snapshot = std::make_shared<DescriptorSnapshot>();
+    snapshot->device = context_->device();
+
+    VkDescriptorPoolSize poolSize{};
+    poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    poolSize.descriptorCount =
+        static_cast<std::uint32_t>(storageBindings_.size());
+
+    VkDescriptorPoolCreateInfo poolInfo{};
+    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    poolInfo.maxSets = 1;
+    poolInfo.poolSizeCount = 1;
+    poolInfo.pPoolSizes = &poolSize;
+    checkVk(
+        vkCreateDescriptorPool(snapshot->device, &poolInfo, nullptr, &snapshot->pool),
+        "vkCreateDescriptorPool(async snapshot)"
+    );
+
+    VkDescriptorSetAllocateInfo allocateInfo{};
+    allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocateInfo.descriptorPool = snapshot->pool;
+    allocateInfo.descriptorSetCount = 1;
+    allocateInfo.pSetLayouts = &descriptorSetLayout_;
+    checkVk(
+        vkAllocateDescriptorSets(snapshot->device, &allocateInfo, &snapshot->set),
+        "vkAllocateDescriptorSets(async snapshot)"
+    );
+
+    std::vector<VkDescriptorBufferInfo> bufferInfos;
+    std::vector<VkWriteDescriptorSet> writes;
+    bufferInfos.reserve(storageBindings_.size());
+    writes.reserve(storageBindings_.size());
+    snapshot->buffers.reserve(storageBindings_.size());
+
+    for (const std::uint32_t binding : storageBindings_) {
+        const auto it = retainedBuffers_.find(binding);
+        if (it == retainedBuffers_.end() || !it->second.buffer) {
+            throw std::logic_error(
+                "Asynchronous dispatch requires owning storage-buffer bindings."
+            );
+        }
+
+        VkDescriptorBufferInfo info{};
+        info.buffer = it->second.buffer->handle();
+        info.offset = it->second.offset;
+        info.range = it->second.range;
+        bufferInfos.push_back(info);
+        snapshot->buffers.push_back(it->second.buffer);
+
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = snapshot->set;
+        write.dstBinding = binding;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &bufferInfos.back();
+        writes.push_back(write);
+    }
+
+    vkUpdateDescriptorSets(
+        snapshot->device,
+        static_cast<std::uint32_t>(writes.size()), writes.data(),
+        0, nullptr
+    );
+    return snapshot;
+}
+
 void ComputePipeline::recordDispatch(
     const VkCommandBuffer commandBuffer,
+    const std::uint32_t groupCountX,
+    const std::uint32_t groupCountY,
+    const std::uint32_t groupCountZ,
+    const void* pushConstants,
+    const std::uint32_t pushConstantBytes
+) {
+    if (boundBindings_.size() != storageBindings_.size()) {
+        throw std::logic_error(
+            "All storage-buffer descriptor bindings must be populated before dispatch."
+        );
+    }
+    recordDispatchWithDescriptor(
+        commandBuffer, descriptorSet_, groupCountX, groupCountY, groupCountZ,
+        pushConstants, pushConstantBytes
+    );
+}
+
+void ComputePipeline::recordDispatchWithDescriptor(
+    const VkCommandBuffer commandBuffer,
+    const VkDescriptorSet descriptorSet,
     const std::uint32_t groupCountX,
     const std::uint32_t groupCountY,
     const std::uint32_t groupCountZ,
@@ -332,10 +472,8 @@ void ComputePipeline::recordDispatch(
         groupCountZ > limits.maxComputeWorkGroupCount[2]) {
         throw std::out_of_range("Compute dispatch exceeds device workgroup-count limits.");
     }
-    if (boundBindings_.size() != storageBindings_.size()) {
-        throw std::logic_error(
-            "All storage-buffer descriptor bindings must be populated before dispatch."
-        );
+    if (descriptorSet == VK_NULL_HANDLE) {
+        throw std::invalid_argument("Compute dispatch descriptor set must not be null.");
     }
     if (pushConstantBytes != pushConstantSize_) {
         throw std::invalid_argument(
@@ -373,7 +511,7 @@ void ComputePipeline::recordDispatch(
     );
     vkCmdBindDescriptorSets(
         commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-        pipelineLayout_, 0, 1, &descriptorSet_, 0, nullptr
+        pipelineLayout_, 0, 1, &descriptorSet, 0, nullptr
     );
 
     if (pushConstantBytes > 0U) {
@@ -406,6 +544,7 @@ void ComputePipeline::recordDispatch(
 void ComputePipeline::dispatchBatch(
     const std::vector<DispatchCommand>& commands
 ) {
+    std::lock_guard<std::mutex> lock(descriptorMutex_);
     if (context_ == nullptr) {
         throw std::logic_error("ComputePipeline is not initialized.");
     }
@@ -422,6 +561,40 @@ void ComputePipeline::dispatchBatch(
             );
         }
     });
+}
+
+VulkanSubmission ComputePipeline::dispatchBatchAsync(
+    const std::vector<DispatchCommand>& commands,
+    std::shared_ptr<void>& descriptorLifetime
+) {
+    if (context_ == nullptr) {
+        throw std::logic_error("ComputePipeline is not initialized.");
+    }
+    if (commands.empty()) {
+        throw std::invalid_argument(
+            "ComputePipeline::dispatchBatchAsync requires at least one command."
+        );
+    }
+
+    std::shared_ptr<DescriptorSnapshot> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(descriptorMutex_);
+        snapshot = makeDescriptorSnapshot();
+    }
+
+    auto pending = context_->submitCommandsAsync(
+        [this, snapshot, &commands](const VkCommandBuffer commandBuffer) {
+            for (const auto& command : commands) {
+                recordDispatchWithDescriptor(
+                    commandBuffer, snapshot->set,
+                    command.groups.x, command.groups.y, command.groups.z,
+                    command.pushConstants, command.pushConstantBytes
+                );
+            }
+        }
+    );
+    descriptorLifetime = std::move(snapshot);
+    return pending;
 }
 
 void ComputePipeline::dispatch(

@@ -203,6 +203,130 @@ void testPublicApi() {
               << (device.debugUtilsEnabled ? "yes" : "no") << '\n';
 }
 
+
+void testAsynchronousApi() {
+    constexpr std::uint32_t count = 10003U;
+    constexpr std::uint32_t localSize = 64U;
+    constexpr std::uint64_t bytes =
+        static_cast<std::uint64_t>(count) * sizeof(std::uint32_t);
+    const std::uint32_t groups =
+        count / localSize + (count % localSize == 0U ? 0U : 1U);
+
+    ace::Engine engine;
+    auto a = engine.createStorageBuffer(bytes);
+    auto b = engine.createStorageBuffer(bytes);
+    auto c = engine.createStorageBuffer(bytes);
+    auto d = engine.createStorageBuffer(bytes);
+    auto kernel = engine.createKernel(
+        ACE_VECTOR_ADD_SPIRV_PATH, {0U, 1U, 2U}, sizeof(count)
+    );
+
+    std::vector<std::uint32_t> inputA(count);
+    std::vector<std::uint32_t> inputB(count);
+    std::vector<std::uint32_t> outputC(count, 0U);
+    std::vector<std::uint32_t> outputD(count, 0U);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        inputA[i] = i * 7U + 13U;
+        inputB[i] = i * 11U + 17U;
+    }
+    engine.upload(a, inputA.data(), bytes);
+    engine.upload(b, inputB.data(), bytes);
+
+    kernel.bindStorageBuffer(0U, a);
+    kernel.bindStorageBuffer(1U, b);
+    kernel.bindStorageBuffer(2U, c);
+
+    expectThrows<std::invalid_argument>(
+        [&] { (void)kernel.dispatchBatchAsync({}); },
+        "empty asynchronous dispatch batch rejected"
+    );
+    expectThrows<std::invalid_argument>(
+        [&] { (void)kernel.dispatchAsync({0U, 1U, 1U}, &count, sizeof(count)); },
+        "zero asynchronous dispatch dimension rejected"
+    );
+    expectThrows<std::invalid_argument>(
+        [&] { (void)kernel.dispatchAsync({groups, 1U, 1U}, &count, 0U); },
+        "incorrect asynchronous push-constant size rejected"
+    );
+
+    // The first submission captures C. Rebinding to D must not mutate the
+    // descriptor set already referenced by the first command buffer.
+    auto first = kernel.dispatchAsync({groups, 1U, 1U}, &count, sizeof(count));
+    if (!first.valid()) {
+        throw std::runtime_error("Asynchronous dispatch returned an invalid submission.");
+    }
+    kernel.bindStorageBuffer(2U, d);
+    const ace::DispatchCommand repeated{
+        ace::DispatchSize{groups, 1U, 1U}, &count, sizeof(count)
+    };
+    auto second = kernel.dispatchBatchAsync({repeated, repeated});
+
+    auto moved = std::move(first);
+    if (first.valid() || !moved.valid()) {
+        throw std::runtime_error("Submission move semantics are incorrect.");
+    }
+    moved.wait();
+    moved.wait();
+    second.wait();
+    if (!moved.isComplete() || !second.isComplete()) {
+        throw std::runtime_error("A waited submission did not report completion.");
+    }
+
+    engine.download(c, outputC.data(), bytes);
+    engine.download(d, outputD.data(), bytes);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint32_t expected = inputA[i] + inputB[i];
+        if (outputC[i] != expected || outputD[i] != expected) {
+            throw std::runtime_error(
+                "Asynchronous dispatch output mismatch at element " +
+                std::to_string(i)
+            );
+        }
+    }
+    std::cout << "[PASS] multiple in-flight submissions use independent descriptor snapshots\n";
+
+    kernel.bindStorageBuffer(2U, c);
+    {
+        // Destruction without an explicit wait must still wait for the fence.
+        auto waitOnDestruction =
+            kernel.dispatchAsync({groups, 1U, 1U}, &count, sizeof(count));
+        if (!waitOnDestruction.valid()) {
+            throw std::runtime_error("RAII submission unexpectedly invalid.");
+        }
+    }
+    engine.download(c, outputC.data(), bytes);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (outputC[i] != inputA[i] + inputB[i]) {
+            throw std::runtime_error("Submission destructor did not preserve completion.");
+        }
+    }
+    std::cout << "[PASS] submission destructor waits for GPU completion\n";
+
+    std::optional<ace::Submission> outlivingSubmission;
+    {
+        ace::Engine shortLivedEngine;
+        auto shortA = shortLivedEngine.createStorageBuffer(bytes);
+        auto shortB = shortLivedEngine.createStorageBuffer(bytes);
+        auto shortC = shortLivedEngine.createStorageBuffer(bytes);
+        auto shortKernel = shortLivedEngine.createKernel(
+            ACE_VECTOR_ADD_SPIRV_PATH, {0U, 1U, 2U}, sizeof(count)
+        );
+        shortKernel.bindStorageBuffer(0U, shortA);
+        shortKernel.bindStorageBuffer(1U, shortB);
+        shortKernel.bindStorageBuffer(2U, shortC);
+        shortLivedEngine.upload(shortA, inputA.data(), bytes);
+        shortLivedEngine.upload(shortB, inputB.data(), bytes);
+        outlivingSubmission.emplace(
+            shortKernel.dispatchAsync({groups, 1U, 1U}, &count, sizeof(count))
+        );
+    }
+    outlivingSubmission->wait();
+    if (!outlivingSubmission->isComplete()) {
+        throw std::runtime_error("Submission failed to outlive its Engine and resources.");
+    }
+    std::cout << "[PASS] submission safely outlives Engine, kernel, and buffer wrappers\n";
+}
+
 void testResourceLifetime() {
     std::optional<ace::StorageBuffer> a;
     std::optional<ace::StorageBuffer> b;
@@ -246,6 +370,7 @@ void testResourceLifetime() {
 int main() {
     try {
         testPublicApi();
+        testAsynchronousApi();
         testResourceLifetime();
         std::cout << "All ACE public API tests passed.\n";
         return 0;

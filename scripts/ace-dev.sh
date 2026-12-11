@@ -20,6 +20,7 @@ Usage:
   ./scripts/ace-dev.sh kernel-test
   ./scripts/ace-dev.sh public-api
   ./scripts/ace-dev.sh benchmark <copy|reduction|matmul> [args...]
+  ./scripts/ace-dev.sh async-benchmark [--elements N] [--warmup N] [--iterations N]
 
 The script refuses to build or run from a Production/Release build directory.
 USAGE
@@ -124,6 +125,9 @@ case "$command_name" in
         ;;
     benchmark)
         run_target ace-kernel-bench "$@"
+        ;;
+    async-benchmark)
+        run_target ace-async-dispatch-bench "$@"
         ;;
     *)
         usage >&2

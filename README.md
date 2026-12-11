@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P1–P10 validated; P11 batched dispatch in progress — v0.1.0**
+> **Project status: P1–P11 validated; P12 asynchronous dispatch implementation in progress — v0.1.0**
 >
-> Baseline kernels, benchmarks, and the reusable C++ API have been validated on the physical Joyeuse Adreno 618 with Mesa Turnip 26.1.6. The P9 public API runtime tests are now confirmed passing on the target. P10's synchronized GPU buffer-to-buffer copy operation has passed target validation. P11 adds batched dispatch; target validation is pending. Development Debug and Production Release CI builds pass.
+> Baseline kernels and the synchronous public API have been validated on the physical Joyeuse Adreno 618 with Mesa Turnip 26.1.6. P10 buffer copy and P11 batched dispatch passed target validation. CI run #78 passed Development Debug and Production Release. P12 adds fence-based asynchronous submission, independent descriptor snapshots, and a target benchmark; runtime validation remains pending.
 
 ## Hardware device selection
 
@@ -747,9 +747,9 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 
 - [x] P10 synchronous GPU buffer-to-buffer copy API implemented and validated on Joyeuse; CI run #67 passed Development Debug and Production Release.
 
-**Current phase: P11 — batched compute dispatch.**
+**Current phase: P12 — asynchronous compute submission.**
 
-P9 is complete: the public API smoke and contract tests are confirmed passing on Joyeuse / Adreno 618. GitHub Actions run #62 passed both Development Debug and Production Release configure/build/install jobs, including the independent consumer build. CI does not execute physical-GPU tests. P10's device-to-device copy tests passed on Joyeuse, including non-zero offsets, zero-byte no-op, ownership, aliasing, alignment, and bounds. P11 records multiple dispatches into one command buffer and performs one synchronous submission. P11 CI and target validation are pending. P8 kernel optimization remains deferred until the expanded API and synchronization behavior are validated.
+P9 through P11 are complete: public API runtime tests, synchronous GPU copy, and batched dispatch passed on Joyeuse / Adreno 618. GitHub Actions run #78 passed both Development Debug and Production Release configure/build/install jobs, including the independent consumer build. CI does not execute physical-GPU tests. P12 adds fence-based asynchronous submissions; its API tests, CI, and physical-device validation must pass before performance tuning resumes. P8 kernel optimization remains deferred.
 
 The P1–P7 baseline smoke tests and kernel correctness tests have target coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
 
@@ -886,13 +886,7 @@ kernel.dispatchBatch({first, second});
 
 The push-constant pointers must remain valid during the call; ACE copies their values into the recorded command buffer. All buffers bound to the kernel must remain alive until the call returns.
 
-Target validation:
-
-```sh
-./scripts/ace-dev.sh public-api-test
-```
-
-P11 is complete after the batched-dispatch test passes on the physical Joyeuse / Adreno 618.
+P11 target validation passed on the physical Joyeuse / Adreno 618. CI run #78 also passed Development Debug and Production Release.
 
 ## P10 synchronous GPU buffer copy
 
@@ -907,6 +901,43 @@ Target validation:
 ```
 
 P10 is not complete until the new copy test passes on the physical Joyeuse / Adreno 618.
+
+
+## P12 asynchronous compute submissions
+
+The public API adds `ComputeKernel::dispatchAsync()` and `dispatchBatchAsync()`, returning a move-only `Submission`. Use `wait()` for blocking completion or `isComplete()` to poll the fence. Destroying a live submission waits automatically, so command buffers, descriptor pools, pipelines, buffers, and the Vulkan device are not released while the GPU may still use them.
+
+Each asynchronous dispatch gets an immutable descriptor-set snapshot and retains the buffers referenced by that snapshot. Rebinding the kernel for a later dispatch therefore does not modify descriptors used by an earlier in-flight submission. Multiple submissions can be queued before waiting. Push-constant pointers need to remain valid only for the duration of the dispatch call because their bytes are copied while recording.
+
+Example:
+
+```cpp
+auto first = kernel.dispatchAsync({groupsX, 1, 1}, &count, sizeof(count));
+kernel.bindStorageBuffer(2, anotherOutput);
+auto second = kernel.dispatchBatchAsync({commandA, commandB});
+
+// CPU work can run here while the queue processes both submissions.
+first.wait();
+second.wait();
+```
+
+The Vulkan queue and command pool are externally synchronized. The engine serializes queue submission and command-pool allocation/free operations, while each submission owns its fence and command buffer until completion. Concurrent submissions on one queue are ordered by queue submission order; applications remain responsible for choosing appropriate buffer dependencies when dispatches access overlapping data.
+
+Run the public API contract tests on Joyeuse:
+
+```sh
+./scripts/ace-dev.sh public-api-test
+```
+
+Compare synchronous dispatch-plus-wait against queued asynchronous submissions:
+
+```sh
+./scripts/ace-dev.sh async-benchmark --elements 262144 --warmup 3 --iterations 32
+```
+
+The benchmark validates the result after each mode and reports synchronous per-dispatch latency, asynchronous CPU enqueue latency, queue/fence completion time, amortized completion time, and batch throughput. Run it with the same workload and similar thermal conditions when comparing revisions. It measures API/queue behavior, not shader-only execution time.
+
+P12 is complete only after Development/Production CI, public API runtime tests, asynchronous lifetime tests, and the physical Joyeuse benchmark/test run succeed. Do not begin kernel performance tuning before that acceptance gate.
 
 ## Development and production mode
 
