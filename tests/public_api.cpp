@@ -277,7 +277,7 @@ void testAsynchronousApi() {
     if (!moved.isComplete() || !second.isComplete()) {
         throw std::runtime_error("A completed submission did not report completion.");
     }
-    std::cout << "[PASS] asynchronous completion polling and idempotent wait\\n";
+    std::cout << "[PASS] asynchronous completion polling and idempotent wait\n";
 
     // Move assignment must retire the destination's previous in-flight work
     // before taking ownership of the source submission.
@@ -302,7 +302,7 @@ void testAsynchronousApi() {
                                      std::to_string(i));
         }
     }
-    std::cout << "[PASS] submission move assignment safely retires and transfers in-flight work\\n";
+    std::cout << "[PASS] submission move assignment safely retires and transfers in-flight work\n";
 
     engine.download(c, outputC.data(), bytes);
     engine.download(d, outputD.data(), bytes);
