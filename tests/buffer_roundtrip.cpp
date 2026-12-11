@@ -71,8 +71,9 @@ int main() {
                       VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
         const VkMemoryPropertyFlags excludedHostProperties =
             nonCoherentHostVisibleAvailable
-                ? VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-                : 0U;
+                ? static_cast<VkMemoryPropertyFlags>(
+                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+                : VkMemoryPropertyFlags{0};
 
         ace::Buffer upload(
             context,
