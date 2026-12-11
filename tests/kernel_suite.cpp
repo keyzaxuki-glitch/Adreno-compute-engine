@@ -21,8 +21,14 @@
 #ifndef ACE_MATMUL_SPIRV_PATH
 #error ACE_MATMUL_SPIRV_PATH must be defined by CMake.
 #endif
+#ifndef ACE_MATMUL_TILED_8_SPIRV_PATH
+#error ACE_MATMUL_TILED_8_SPIRV_PATH must be defined by CMake.
+#endif
 #ifndef ACE_MATMUL_TILED_SPIRV_PATH
 #error ACE_MATMUL_TILED_SPIRV_PATH must be defined by CMake.
+#endif
+#ifndef ACE_MATMUL_TILED_32_SPIRV_PATH
+#error ACE_MATMUL_TILED_32_SPIRV_PATH must be defined by CMake.
 #endif
 
 namespace {
@@ -260,7 +266,9 @@ int main() {
         testCopy(context);
         testReduction(context);
         testMatmul(context, ACE_MATMUL_SPIRV_PATH, 8U, "matmul-naive");
+        testMatmul(context, ACE_MATMUL_TILED_8_SPIRV_PATH, 8U, "matmul-tiled-8x8");
         testMatmul(context, ACE_MATMUL_TILED_SPIRV_PATH, 16U, "matmul-tiled-16x16");
+        testMatmul(context, ACE_MATMUL_TILED_32_SPIRV_PATH, 32U, "matmul-tiled-32x32");
 
         std::cout << "All P7 kernel correctness tests passed.\n";
         return 0;
