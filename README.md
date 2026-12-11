@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P1–P7 baseline smoke tests, P8 benchmark harness, P9 public API — v0.1.0**
+> **Project status: P1–P9 validated; P10 public transfer API in progress — v0.1.0**
 >
-> Copy, reduction, naive FP32 matrix multiplication, and vector-add tests have passed on the physical Joyeuse Adreno 618 with Mesa Turnip 26.1.6. P8 baseline benchmarks are implemented and measured. P9 now provides a reusable C++ API and installable CMake package; its new public-API runtime test on Joyeuse is the remaining gate before performance tuning. Development Debug and Production Release CI builds both pass.
+> Baseline kernels, benchmarks, and the reusable C++ API have been validated on the physical Joyeuse Adreno 618 with Mesa Turnip 26.1.6. The P9 public API runtime tests are now confirmed passing on the target. P10 adds a synchronized GPU buffer-to-buffer copy operation; target validation is pending. Development Debug and Production Release CI builds pass.
 
 ## Hardware device selection
 
@@ -740,14 +740,16 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P7 naive FP32 matrix multiplication passed on Joyeuse / Adreno 618 (37x23 multiplied by 23x29; absolute/relative tolerance 1e-4).
 - [x] P7 vector-add regression test passed after kernel-suite integration.
 - [x] P8 copy/reduction/matmul benchmark harness with per-iteration CPU-reference validation; baseline measurements recorded on Joyeuse.
-- [ ] P8 Adreno 618 performance tuning (deferred until public API runtime validation passes).
+- [ ] P8 Adreno 618 performance tuning (deferred until the expanded public transfer API is validated).
 - [x] P9 reusable Engine/StorageBuffer/ComputeKernel API and installed ACE::Core CMake package.
 - [x] P9 independent consumer compiles against the installed package in Development Debug and Production Release CI.
-- [ ] P9 public API runtime smoke test on Joyeuse / Adreno 618.
+- [x] P9 public API runtime smoke test on Joyeuse / Adreno 618 (confirmed passing).
 
-**Current phase: P9 — target validation of the new public API.**
+- [x] P10 synchronous GPU buffer-to-buffer copy API implemented with range, alignment, ownership, aliasing, and synchronization checks; target validation pending.
 
-The Development/Debug workflow and reusable API are implemented. GitHub Actions run #58 passed both Development Debug and Production Release configure/build/install jobs, including the independent consumer build. CI did not run physical-GPU tests. P8 performance tuning remains deferred until the public API smoke test passes on the Joyeuse Adreno 618; the next optimization pass will use the recorded kernel baselines.
+**Current phase: P10 — public transfer API expansion.**
+
+P9 is complete: the public API smoke and contract tests are confirmed passing on Joyeuse / Adreno 618. GitHub Actions run #62 passed both Development Debug and Production Release configure/build/install jobs, including the independent consumer build. CI does not execute physical-GPU tests. P10 adds a public device-to-device copy operation with broad producer/consumer memory dependencies around the transfer. Its new GPU correctness and invalid-input tests must pass on Joyeuse before P10 is marked complete. P8 kernel optimization remains deferred until the expanded API and synchronization behavior are validated.
 
 The P1–P7 baseline smoke tests and kernel correctness tests have target coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
 
@@ -865,6 +867,20 @@ Run the public API smoke example and contract tests on the target:
 The contract test checks invalid sizes/ranges, null pointers, alignment, zero-byte no-ops, foreign-engine descriptor binding, unknown bindings, invalid dispatch arguments, push-constant size validation, upload/dispatch/download correctness, and resource lifetime after the owning `Engine` object is destroyed. These tests require a physical Vulkan compute device and are registered in the Development CTest preset.
 
 An independent consumer project is provided in `examples/consumer`. CI installs ACE and builds that consumer with `find_package(ACE CONFIG REQUIRED)`, verifying the installed package boundary rather than only linking in-tree targets.
+
+## P10 synchronous GPU buffer copy
+
+The public Engine::copy(destination, source, byteCount, sourceOffset, destinationOffset) operation copies directly between device-local storage buffers without a host staging round-trip. It is synchronous and inserts conservative memory dependencies around the transfer: prior GPU writes are made visible to the copy, and the copied range is made visible to later GPU or host consumers.
+
+The operation validates engine ownership, buffer validity, byte ranges, four-byte alignment, zero-byte no-op behavior, and distinct source/destination buffers. Its contract tests cover compute-write to transfer-read to host-read, cross-engine rejection, same-buffer rejection, out-of-range requests, and unaligned sizes.
+
+Target validation:
+
+```sh
+./scripts/ace-dev.sh public-api-test
+```
+
+P10 is not complete until the new copy test passes on the physical Joyeuse / Adreno 618.
 
 ## Development and production mode
 
