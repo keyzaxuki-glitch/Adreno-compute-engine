@@ -207,7 +207,7 @@ void testMatmul(ace::VulkanContext& context, const char* shaderPath,
     const std::string capabilityIssue =
         matmulCapabilityIssue(context, localSize, tiled, groupsX, groupsY);
     if (!capabilityIssue.empty()) {
-        std::cout << "[SKIP] " << label << ": " << capabilityIssue << '\\n';
+        std::cout << "[SKIP] " << label << ": " << capabilityIssue << '\n';
         return;
     }
 
