@@ -38,6 +38,24 @@ void testPublicApi() {
     ace::Engine otherEngine;
     const auto device = engine.deviceSummary();
 
+    if (device.maxComputeSharedMemoryBytes == 0U ||
+        device.maxComputeWorkGroupInvocations == 0U ||
+        device.maxPushConstantsBytes == 0U ||
+        device.maxStorageBufferBytes == 0U ||
+        device.computeQueueCount == 0U) {
+        throw std::runtime_error("Device capability report contains a zero mandatory limit.");
+    }
+    for (std::uint32_t axis = 0; axis < 3U; ++axis) {
+        if (device.maxComputeWorkGroupCount[axis] == 0U ||
+            device.maxComputeWorkGroupSize[axis] == 0U) {
+            throw std::runtime_error("Device capability report contains a zero workgroup limit.");
+        }
+    }
+    if (device.gpuTimestampsAvailable != (device.timestampValidBits > 0U)) {
+        throw std::runtime_error("GPU timestamp availability disagrees with timestampValidBits.");
+    }
+    std::cout << "[PASS] public device capability report\n";
+
     expectThrows<std::out_of_range>(
         [&] { (void)engine.createStorageBuffer(0U); },
         "zero-sized storage buffer rejected"
@@ -200,7 +218,22 @@ void testPublicApi() {
               << "Validation enabled: "
               << (device.validationEnabled ? "yes" : "no") << '\n'
               << "Debug utils enabled: "
-              << (device.debugUtilsEnabled ? "yes" : "no") << '\n';
+              << (device.debugUtilsEnabled ? "yes" : "no") << '\n'
+              << "Compute workgroup count limit: "
+              << device.maxComputeWorkGroupCount[0] << " x "
+              << device.maxComputeWorkGroupCount[1] << " x "
+              << device.maxComputeWorkGroupCount[2] << '\n'
+              << "Compute workgroup size limit: "
+              << device.maxComputeWorkGroupSize[0] << " x "
+              << device.maxComputeWorkGroupSize[1] << " x "
+              << device.maxComputeWorkGroupSize[2] << '\n'
+              << "Compute invocations/workgroup: "
+              << device.maxComputeWorkGroupInvocations << '\n'
+              << "Push constants: " << device.maxPushConstantsBytes << " bytes\n"
+              << "Storage buffer range: " << device.maxStorageBufferBytes << " bytes\n"
+              << "Compute queue: family " << device.computeQueueFamilyIndex
+              << ", count " << device.computeQueueCount << '\n'
+              << "Timestamp valid bits: " << device.timestampValidBits << '\n';
 }
 
 
