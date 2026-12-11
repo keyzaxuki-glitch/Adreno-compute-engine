@@ -24,10 +24,13 @@ void testRowCoverage() {
         require(visits[row] == 1U, "parallel row partition missed or repeated a row");
     }
 
-    std::uint32_t smallRowsVisited = 0U;
+    std::atomic<std::uint32_t> smallRowsVisited{0U};
     ace::benchmark::detail::parallelForRows(
-        3U, 32U, [&](std::uint32_t) { ++smallRowsVisited; });
-    require(smallRowsVisited == 3U, "worker count was not capped by row count");
+        3U, 32U, [&](std::uint32_t) {
+            smallRowsVisited.fetch_add(1U, std::memory_order_relaxed);
+        });
+    require(smallRowsVisited.load(std::memory_order_relaxed) == 3U,
+            "worker count was not capped by row count");
 
     bool calledForZeroRows = false;
     ace::benchmark::detail::parallelForRows(
