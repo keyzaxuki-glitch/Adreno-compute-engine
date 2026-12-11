@@ -116,6 +116,34 @@ void testPublicApi() {
         }
     }
     std::cout << "[PASS] public API upload/dispatch/download correctness\n";
+
+    engine.copy(a, c, bytes);
+    std::vector<std::uint32_t> copied(count, 0U);
+    engine.download(a, copied.data(), bytes);
+    if (copied != output) {
+        throw std::runtime_error("GPU buffer-to-buffer copy result mismatch.");
+    }
+    std::cout << "[PASS] synchronized GPU buffer-to-buffer copy correctness\n";
+    engine.copy(a, c, 0U);
+    std::cout << "[PASS] zero-byte GPU copy is a no-op\n";
+
+    expectThrows<std::invalid_argument>(
+        [&] { engine.copy(a, a, sizeof(std::uint32_t)); },
+        "same-buffer copy rejected"
+    );
+    expectThrows<std::invalid_argument>(
+        [&] { engine.copy(a, foreign, sizeof(std::uint32_t)); },
+        "cross-engine copy rejected"
+    );
+    expectThrows<std::invalid_argument>(
+        [&] { engine.copy(a, c, bytes - 1U); },
+        "unaligned GPU copy size rejected"
+    );
+    expectThrows<std::out_of_range>(
+        [&] { engine.copy(a, c, sizeof(std::uint32_t), bytes); },
+        "out-of-range GPU copy rejected"
+    );
+
     std::cout << "Device: " << device.name << '\n'
               << "Validation layer available: "
               << (device.validationLayerAvailable ? "yes" : "no") << '\n'
