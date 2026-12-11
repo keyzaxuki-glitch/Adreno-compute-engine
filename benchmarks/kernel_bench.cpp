@@ -137,6 +137,39 @@ std::uint32_t groupsFor(std::uint32_t count, std::uint32_t local) {
     return count / local + (count % local == 0U ? 0U : 1U);
 }
 
+std::string matmulCapabilityIssue(const ace::VulkanContext& context,
+                                  const std::uint32_t tileSize,
+                                  const bool usesSharedMemory,
+                                  const std::uint32_t groupsX,
+                                  const std::uint32_t groupsY) {
+    const auto& limits = context.deviceInfo().properties.limits;
+    if (tileSize > limits.maxComputeWorkGroupSize[0] ||
+        tileSize > limits.maxComputeWorkGroupSize[1] ||
+        limits.maxComputeWorkGroupSize[2] < 1U) {
+        return "local workgroup dimensions exceed device limits";
+    }
+
+    const std::uint64_t invocations =
+        static_cast<std::uint64_t>(tileSize) * tileSize;
+    if (invocations > limits.maxComputeWorkGroupInvocations) {
+        return "local invocation count exceeds maxComputeWorkGroupInvocations";
+    }
+
+    if (usesSharedMemory) {
+        const std::uint64_t sharedBytes = 2ULL * tileSize * tileSize * sizeof(float);
+        if (sharedBytes > limits.maxComputeSharedMemorySize) {
+            return "shared-memory requirement exceeds maxComputeSharedMemorySize";
+        }
+    }
+
+    if (groupsX > limits.maxComputeWorkGroupCount[0] ||
+        groupsY > limits.maxComputeWorkGroupCount[1] ||
+        1U > limits.maxComputeWorkGroupCount[2]) {
+        return "dispatch dimensions exceed maxComputeWorkGroupCount";
+    }
+    return {};
+}
+
 VkMemoryPropertyFlags hostRequired() {
     return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
 }
@@ -373,6 +406,15 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
         variant = "tiled-32x32";
     }
     const std::uint32_t m = c.rows, k = c.inner, n = c.columns;
+    const std::uint32_t gx = groupsFor(n, local), gy = groupsFor(m, local);
+    const bool tiled = variant.find("tiled-") == 0U;
+    const std::string capabilityIssue =
+        matmulCapabilityIssue(context, local, tiled, gx, gy);
+    if (!capabilityIssue.empty()) {
+        throw std::runtime_error("Unsupported " + variant + " variant: " +
+                                 capabilityIssue);
+    }
+
     const std::size_t countA = checkedProduct(m, k, "matrix A");
     const std::size_t countB = checkedProduct(k, n, "matrix B");
     const std::size_t countC = checkedProduct(m, n, "matrix C");
@@ -416,7 +458,6 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
     pipeline.bindStorageBuffer(1, deviceB);
     pipeline.bindStorageBuffer(2, deviceC);
     const MatmulDimensions dims{m, n, k};
-    const std::uint32_t gx = groupsFor(n, local), gy = groupsFor(m, local);
 
     const Samples s = benchmark(
         profiler, c,
