@@ -254,7 +254,7 @@ DeviceSummary Engine::deviceSummary() const {
     summary.apiVersion = info.properties.apiVersion;
     summary.maxComputeSharedMemoryBytes =
         info.properties.limits.maxComputeSharedMemorySize;
-    for (std::size_t axis = 0; axis < 3U; ++axis) {
+    for (std::uint32_t axis = 0; axis < 3U; ++axis) {
         summary.maxComputeWorkGroupCount[axis] =
             info.properties.limits.maxComputeWorkGroupCount[axis];
         summary.maxComputeWorkGroupSize[axis] =
