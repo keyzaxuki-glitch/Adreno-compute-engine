@@ -403,6 +403,27 @@ void ComputePipeline::recordDispatch(
     );
 }
 
+void ComputePipeline::dispatchBatch(
+    const std::vector<DispatchCommand>& commands
+) {
+    if (context_ == nullptr) {
+        throw std::logic_error("ComputePipeline is not initialized.");
+    }
+    if (commands.empty()) {
+        throw std::invalid_argument("ComputePipeline::dispatchBatch requires at least one command.");
+    }
+
+    context_->submitCommands([&](const VkCommandBuffer commandBuffer) {
+        for (const auto& command : commands) {
+            recordDispatch(
+                commandBuffer,
+                command.groups.x, command.groups.y, command.groups.z,
+                command.pushConstants, command.pushConstantBytes
+            );
+        }
+    });
+}
+
 void ComputePipeline::dispatch(
     const std::uint32_t groupCountX,
     const std::uint32_t groupCountY,
@@ -410,15 +431,12 @@ void ComputePipeline::dispatch(
     const void* pushConstants,
     const std::uint32_t pushConstantBytes
 ) {
-    if (context_ == nullptr) {
-        throw std::logic_error("ComputePipeline is not initialized.");
-    }
-
-    context_->submitCommands([&](const VkCommandBuffer commandBuffer) {
-        recordDispatch(
-            commandBuffer, groupCountX, groupCountY, groupCountZ,
-            pushConstants, pushConstantBytes
-        );
+    dispatchBatch({
+        DispatchCommand{
+            DispatchSize{groupCountX, groupCountY, groupCountZ},
+            pushConstants,
+            pushConstantBytes
+        }
     });
 }
 
