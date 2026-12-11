@@ -241,6 +241,47 @@ void Engine::upload(StorageBuffer& destination, const void* source,
     );
 }
 
+void Engine::copy(const StorageBuffer& destination, const StorageBuffer& source,
+                  const std::uint64_t byteCount,
+                  const std::uint64_t sourceOffset,
+                  const std::uint64_t destinationOffset) const {
+    if (!state_) {
+        throw std::logic_error("Engine is empty.");
+    }
+    validateBufferOwner(state_, source.state_, "Engine::copy source");
+    validateBufferOwner(state_, destination.state_, "Engine::copy destination");
+    if (!source.valid() || !destination.valid()) {
+        throw std::invalid_argument("Engine::copy requires valid source and destination buffers.");
+    }
+
+    validateRange(source.sizeBytes_, sourceOffset, byteCount, "Engine::copy source");
+    validateRange(destination.sizeBytes_, destinationOffset, byteCount,
+                  "Engine::copy destination");
+    if (byteCount == 0U) {
+        return;
+    }
+    if (byteCount > static_cast<std::uint64_t>(
+                        std::numeric_limits<VkDeviceSize>::max())) {
+        throw std::length_error("Engine::copy byte count exceeds VkDeviceSize.");
+    }
+    if (source.implementation_.get() == destination.implementation_.get()) {
+        throw std::invalid_argument(
+            "Engine::copy requires distinct source and destination buffers."
+        );
+    }
+
+    source.implementation_->copyTo(
+        *destination.implementation_,
+        static_cast<VkDeviceSize>(byteCount),
+        static_cast<VkDeviceSize>(sourceOffset),
+        static_cast<VkDeviceSize>(destinationOffset),
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_ACCESS_MEMORY_WRITE_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT
+    );
+}
+
 void Engine::download(const StorageBuffer& source, void* destination,
                      const std::uint64_t byteCount,
                      const std::uint64_t sourceOffset) const {
