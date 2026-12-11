@@ -141,11 +141,20 @@ void ComputeKernel::bindStorageBuffer(const std::uint32_t binding,
 void ComputeKernel::dispatch(const DispatchSize groups,
                              const void* pushConstants,
                              const std::uint32_t pushConstantBytes) {
+    dispatchBatch({DispatchCommand{groups, pushConstants, pushConstantBytes}});
+}
+
+void ComputeKernel::dispatchBatch(
+    const std::vector<DispatchCommand>& commands
+) {
     if (!implementation_) {
         throw std::logic_error("ComputeKernel is empty.");
     }
-    implementation_->dispatch(groups.x, groups.y, groups.z,
-                              pushConstants, pushConstantBytes);
+    if (commands.empty()) {
+        throw std::invalid_argument("ComputeKernel::dispatchBatch requires at least one command.");
+    }
+
+    implementation_->dispatchBatch(commands);
 }
 
 Engine::Engine(const EngineOptions& options) {
