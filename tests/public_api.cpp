@@ -45,7 +45,7 @@ void testPublicApi() {
         device.computeQueueCount == 0U) {
         throw std::runtime_error("Device capability report contains a zero mandatory limit.");
     }
-    for (std::size_t axis = 0; axis < 3U; ++axis) {
+    for (std::uint32_t axis = 0; axis < 3U; ++axis) {
         if (device.maxComputeWorkGroupCount[axis] == 0U ||
             device.maxComputeWorkGroupSize[axis] == 0U) {
             throw std::runtime_error("Device capability report contains a zero workgroup limit.");
@@ -230,7 +230,7 @@ void testPublicApi() {
               << "Compute invocations/workgroup: "
               << device.maxComputeWorkGroupInvocations << '\n'
               << "Push constants: " << device.maxPushConstantsBytes << " bytes\n"
-              << "Storage buffer range: " << device.maxStorageBufferBytes << " bytes\n'
+              << "Storage buffer range: " << device.maxStorageBufferBytes << " bytes\n"
               << "Compute queue: family " << device.computeQueueFamilyIndex
               << ", count " << device.computeQueueCount << '\n'
               << "Timestamp valid bits: " << device.timestampValidBits << '\n';
