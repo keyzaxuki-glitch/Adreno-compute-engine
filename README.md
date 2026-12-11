@@ -868,6 +868,32 @@ The contract test checks invalid sizes/ranges, null pointers, alignment, zero-by
 
 An independent consumer project is provided in `examples/consumer`. CI installs ACE and builds that consumer with `find_package(ACE CONFIG REQUIRED)`, verifying the installed package boundary rather than only linking in-tree targets.
 
+## P11 batched compute dispatch
+
+`ComputeKernel::dispatchBatch()` records multiple dispatch commands into one Vulkan command buffer and submits once. Each command can provide its own workgroup dimensions and push-constant payload. The API waits for the single submission to complete before returning, preserving the existing synchronous resource-lifetime contract. Empty batches are rejected.
+
+Example:
+
+```cpp
+const ace::DispatchCommand first{
+    ace::DispatchSize{groupsX, 1, 1}, &constantsA, sizeof(constantsA)
+};
+const ace::DispatchCommand second{
+    ace::DispatchSize{groupsX, 1, 1}, &constantsB, sizeof(constantsB)
+};
+kernel.dispatchBatch({first, second});
+```
+
+The push-constant pointers must remain valid during the call; ACE copies their values into the recorded command buffer. All buffers bound to the kernel must remain alive until the call returns.
+
+Target validation:
+
+```sh
+./scripts/ace-dev.sh public-api-test
+```
+
+P11 is complete after the batched-dispatch test passes on the physical Joyeuse / Adreno 618.
+
 ## P10 synchronous GPU buffer copy
 
 The public Engine::copy(destination, source, byteCount, sourceOffset, destinationOffset) operation copies directly between device-local storage buffers without a host staging round-trip. It is synchronous and inserts conservative memory dependencies around the transfer: prior GPU writes are made visible to the copy, and the copied range is made visible to later GPU or host consumers.
