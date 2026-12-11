@@ -38,6 +38,9 @@ public:
                         const void* pushConstants = nullptr,
                         std::uint32_t pushConstantBytes = 0);
 
+    // Records multiple dispatches into one command buffer and waits once.
+    void dispatchBatch(const std::vector<DispatchCommand>& commands);
+
     // Convenience path: records, submits, and waits synchronously.
     void dispatch(std::uint32_t groupCountX,
                   std::uint32_t groupCountY = 1,
