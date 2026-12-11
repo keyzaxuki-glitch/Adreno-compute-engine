@@ -723,7 +723,8 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] Repository created and architecture documented.
 - [x] P1 Vulkan bootstrap, device discovery, and strict Adreno 618 selection validated on Joyeuse.
 - [x] P2 structured Vulkan errors, optional validation/debug-utils integration, and host CI build.
-- [ ] P2 failure-path and validation-layer verification (validation layer unavailable on the target).
+- [x] P2 runtime failure-path checks: required-validation rejection when unavailable, missing SPIR-V, duplicate descriptors, and excessive push-constant range (Joyeuse test reported passing).
+- [ ] P2 validation-enabled path with `VK_LAYER_KHRONOS_validation` installed; the layer is unavailable on the current Joyeuse image.
 - [x] P3 RAII buffers, memory-type selection, mapped access, and non-coherent flush/invalidate implementation.
 - [x] P3 host-visible buffer round-trip verified on Joyeuse / Adreno 618.
 - [x] P3 staged GPU buffer-copy path, barriers, fence wait, and repeated round-trip verified on Joyeuse.
@@ -776,6 +777,10 @@ Run the staged GPU buffer-copy test:
 The test creates three buffers: host-visible upload, device-local storage, and host-visible readback. It copies 4096 `uint32_t` values through the GPU transfer path, reads them back, and validates three consecutive rounds. It also reports the selected memory types and host/device memory properties.
 
 `Buffer::copyTo()` is synchronous in this milestone: it records a one-time command buffer, inserts the caller-declared source and destination buffer barriers, submits to the selected compute queue, and waits on a fence. Queue and command-pool operations are serialized per `VulkanContext`. The context must outlive its buffers. For later compute-to-transfer copies, pass the actual source stage/access; the default is intended for host-written source data.
+
+The regression test also requests a host-visible, non-coherent memory type when one is available. It excludes `HOST_COHERENT` from candidate memory types, so the test cannot accidentally bypass cache maintenance by selecting coherent memory. On Joyeuse, this should select memory type 2. The upload path then exercises `vkFlushMappedMemoryRanges()`, and the readback path exercises `vkInvalidateMappedMemoryRanges()` after the GPU fence completes. The output reports both selected memory types, coherence flags, `nonCoherentAtomSize`, and offset alignment. If a target exposes no host-visible non-coherent type, the test prints an explicit skip/fallback instead of claiming that path was tested.
+
+The same test checks `Buffer` move construction and move assignment, verifies moved-from handles become null, and performs a host write/read round-trip through the moved-to object. The public API tests separately cover `Engine`, `ComputeKernel`, and asynchronous `Submission` lifetime.
 
 ## P4 vector-add compute smoke test
 
