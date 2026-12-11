@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ace/buffer.hpp"
+#include "ace/dispatch.hpp"
 
 #include <cstdint>
 #include <set>
