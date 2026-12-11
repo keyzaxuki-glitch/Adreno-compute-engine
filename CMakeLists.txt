@@ -163,9 +163,10 @@ if(ACE_BUILD_COMPUTE_TEST)
     )
     ace_apply_build_settings(ace-kernel-test)
 
+    find_package(Threads REQUIRED)
     add_executable(ace-kernel-bench benchmarks/kernel_bench.cpp)
     add_dependencies(ace-kernel-bench ace-shaders)
-    target_link_libraries(ace-kernel-bench PRIVATE ace_core)
+    target_link_libraries(ace-kernel-bench PRIVATE ace_core Threads::Threads)
     target_compile_definitions(ace-kernel-bench PRIVATE
         ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
