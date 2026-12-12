@@ -16,7 +16,8 @@ public:
            VkDeviceSize size,
            VkBufferUsageFlags usage,
            VkMemoryPropertyFlags requiredProperties,
-           VkMemoryPropertyFlags preferredProperties = 0);
+           VkMemoryPropertyFlags preferredProperties = 0,
+           VkMemoryPropertyFlags excludedProperties = 0);
     ~Buffer();
 
     Buffer(const Buffer&) = delete;
