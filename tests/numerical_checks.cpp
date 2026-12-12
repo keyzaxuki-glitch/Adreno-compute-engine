@@ -38,22 +38,34 @@ void testFiniteValues() {
 void testNonFiniteActual() {
     const float nan = std::numeric_limits<float>::quiet_NaN();
     const float inf = std::numeric_limits<float>::infinity();
-    require(check(nan, 1.0F).reason == NumericalMismatch::NonFiniteActual,
+    const NumericalCheck nanCheck = check(nan, 1.0F);
+    require(!nanCheck.matches &&
+                nanCheck.reason == NumericalMismatch::NonFiniteActual,
             "NaN actual must fail");
-    require(check(inf, 1.0F).reason == NumericalMismatch::NonFiniteActual,
+    const NumericalCheck positiveInfCheck = check(inf, 1.0F);
+    require(!positiveInfCheck.matches &&
+                positiveInfCheck.reason == NumericalMismatch::NonFiniteActual,
             "positive infinite actual must fail");
-    require(check(-inf, 1.0F).reason == NumericalMismatch::NonFiniteActual,
+    const NumericalCheck negativeInfCheck = check(-inf, 1.0F);
+    require(!negativeInfCheck.matches &&
+                negativeInfCheck.reason == NumericalMismatch::NonFiniteActual,
             "negative infinite actual must fail");
 }
 
 void testNonFiniteReference() {
     const float nan = std::numeric_limits<float>::quiet_NaN();
     const float inf = std::numeric_limits<float>::infinity();
-    require(check(1.0F, nan).reason == NumericalMismatch::NonFiniteReference,
+    const NumericalCheck nanCheck = check(1.0F, nan);
+    require(!nanCheck.matches &&
+                nanCheck.reason == NumericalMismatch::NonFiniteReference,
             "NaN reference must fail");
-    require(check(1.0F, inf).reason == NumericalMismatch::NonFiniteReference,
+    const NumericalCheck positiveInfCheck = check(1.0F, inf);
+    require(!positiveInfCheck.matches &&
+                positiveInfCheck.reason == NumericalMismatch::NonFiniteReference,
             "positive infinite reference must fail");
-    require(check(1.0F, -inf).reason == NumericalMismatch::NonFiniteReference,
+    const NumericalCheck negativeInfCheck = check(1.0F, -inf);
+    require(!negativeInfCheck.matches &&
+                negativeInfCheck.reason == NumericalMismatch::NonFiniteReference,
             "negative infinite reference must fail");
 }
 
@@ -138,6 +150,9 @@ void testCoverageAccounting() {
     require(ace::internal::coverageSucceeded(
                 baselineWithSkip, completeCandidate(), false),
             "default mode must allow baseline capability skips");
+    require(ace::internal::coverageSucceeded(
+                baselineWithSkip, completeCandidate(), true),
+            "strict candidate coverage must allow baseline capability skips");
 }
 
 } // namespace
