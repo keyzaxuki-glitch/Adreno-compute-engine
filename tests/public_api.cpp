@@ -1,8 +1,11 @@
 #include "ace/engine.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -16,16 +19,105 @@
 
 namespace {
 
+class TemporaryDirectory {
+public:
+    TemporaryDirectory() {
+        const auto base = std::filesystem::temp_directory_path();
+        const auto stamp = std::chrono::steady_clock::now()
+                              .time_since_epoch()
+                              .count();
+        for (std::uint32_t attempt = 0; attempt < 100U; ++attempt) {
+            path_ = base / ("ace-public-api-" + std::to_string(stamp) + "-" +
+                            std::to_string(attempt));
+            std::error_code error;
+            if (std::filesystem::create_directory(path_, error)) {
+                return;
+            }
+            if (error && error != std::errc::file_exists) {
+                throw std::runtime_error("Could not create public API test directory.");
+            }
+        }
+        throw std::runtime_error("Could not create a unique public API test directory.");
+    }
+
+    ~TemporaryDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path_, error);
+    }
+
+    std::filesystem::path file(const std::string& name) const {
+        return path_ / name;
+    }
+
+    std::filesystem::path write(
+        const std::string& name,
+        const std::vector<std::uint8_t>& contents
+    ) const {
+        const auto result = file(name);
+        std::ofstream output(result, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            throw std::runtime_error("Could not create SPIR-V test fixture.");
+        }
+        if (!contents.empty()) {
+            output.write(reinterpret_cast<const char*>(contents.data()),
+                         static_cast<std::streamsize>(contents.size()));
+        }
+        output.close();
+        if (!output) {
+            throw std::runtime_error("Could not write SPIR-V test fixture.");
+        }
+        return result;
+    }
+
+private:
+    std::filesystem::path path_;
+};
+
+template <typename Exception, typename Function, typename Predicate>
+void expectThrows(
+    Function&& function,
+    Predicate&& predicate,
+    const char* description,
+    const std::uint32_t repetitions = 1U
+) {
+    for (std::uint32_t attempt = 0; attempt < repetitions; ++attempt) {
+        bool caughtExpectedType = false;
+        try {
+            function();
+        } catch (const Exception& error) {
+            caughtExpectedType = true;
+            if (!predicate(error)) {
+                throw std::runtime_error(
+                    std::string("Exception did not match tested condition: ") +
+                    description
+                );
+            }
+        }
+        if (!caughtExpectedType) {
+            throw std::runtime_error(
+                std::string("Expected exception was not thrown: ") + description
+            );
+        }
+    }
+    std::cout << "[PASS] " << description << '\n';
+}
+
 template <typename Exception, typename Function>
 void expectThrows(Function&& function, const char* description) {
-    try {
-        function();
-    } catch (const Exception&) {
-        std::cout << "[PASS] " << description << '\n';
-        return;
-    }
-    throw std::runtime_error(std::string("Expected exception was not thrown: ") +
-                             description);
+    expectThrows<Exception>(
+        std::forward<Function>(function),
+        [](const Exception&) { return true; }, description
+    );
+}
+
+bool errorMatches(
+    const std::exception& error,
+    const std::string& category,
+    const std::filesystem::path& path
+) {
+    const std::string message = error.what();
+    return message.find(category) != std::string::npos &&
+           message.find(path.string()) != std::string::npos;
 }
 
 void testPublicApi() {
@@ -43,6 +135,10 @@ void testPublicApi() {
     if (!device.validationLayerAvailable) {
         expectThrows<std::runtime_error>(
             [&] { ace::Engine requiredValidationEngine(requiredValidationOptions); },
+            [](const std::runtime_error& error) {
+                return std::string(error.what()).find("Validation was required") !=
+                       std::string::npos;
+            },
             "required validation fails clearly when the layer is unavailable"
         );
     } else {
@@ -55,14 +151,63 @@ void testPublicApi() {
         std::cout << "[PASS] required Vulkan validation is enabled when available\n";
     }
 
+    TemporaryDirectory fixtures;
+    const auto missingSpirv = fixtures.file("missing.spv");
+    if (std::filesystem::exists(missingSpirv)) {
+        throw std::runtime_error("Missing SPIR-V fixture unexpectedly exists.");
+    }
     expectThrows<std::runtime_error>(
-        [&] {
-            (void)engine.createKernel(
-                "ace-intentionally-missing-shader.spv", {0U}, 0U
-            );
+        [&] { (void)engine.createKernel(missingSpirv.string(), {0U}, 0U); },
+        [&](const std::runtime_error& error) {
+            return errorMatches(error, "Unable to open SPIR-V file", missingSpirv);
         },
-        "missing SPIR-V file rejected during kernel creation"
+        "missing SPIR-V file rejected during kernel creation", 8U
     );
+
+    (void)engine.createKernel(
+        ACE_VECTOR_ADD_SPIRV_PATH, {0U, 1U, 2U}, sizeof(std::uint32_t)
+    );
+    std::cout << "[PASS] valid SPIR-V control creates a compute kernel\n";
+
+    const auto emptySpirv = fixtures.write("empty.spv", {});
+    const auto nonWordSpirv = fixtures.write(
+        "non-word-size.spv", {0x03U, 0x02U, 0x23U, 0x07U, 0xAAU}
+    );
+    const auto shortHeaderSpirv = fixtures.write(
+        "short-header.spv",
+        {0x03U, 0x02U, 0x23U, 0x07U,
+         0x00U, 0x00U, 0x00U, 0x00U,
+         0x00U, 0x00U, 0x00U, 0x00U,
+         0x00U, 0x00U, 0x00U, 0x00U}
+    );
+    const auto invalidMagicSpirv = fixtures.write(
+        "invalid-magic.spv",
+        {0x00U, 0x00U, 0x00U, 0x00U,
+         0x00U, 0x00U, 0x00U, 0x00U,
+         0x00U, 0x00U, 0x00U, 0x00U,
+         0x00U, 0x00U, 0x00U, 0x00U,
+         0x00U, 0x00U, 0x00U, 0x00U}
+    );
+
+    const auto expectMalformedSpirv = [&](const std::filesystem::path& path,
+                                          const char* category,
+                                          const char* description) {
+        expectThrows<std::runtime_error>(
+            [&] { (void)engine.createKernel(path.string(), {0U}, 0U); },
+            [&](const std::runtime_error& error) {
+                return errorMatches(error, category, path);
+            },
+            description, 8U
+        );
+    };
+    expectMalformedSpirv(emptySpirv, "invalid size",
+                         "empty SPIR-V rejected and cleanup repeated");
+    expectMalformedSpirv(nonWordSpirv, "invalid size",
+                         "non-word-sized SPIR-V rejected and cleanup repeated");
+    expectMalformedSpirv(shortHeaderSpirv, "invalid size",
+                         "short SPIR-V header rejected and cleanup repeated");
+    expectMalformedSpirv(invalidMagicSpirv, "Invalid SPIR-V magic number",
+                         "invalid SPIR-V magic rejected and cleanup repeated");
 
     expectThrows<std::invalid_argument>(
         [&] {
