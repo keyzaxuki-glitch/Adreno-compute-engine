@@ -1,6 +1,8 @@
 #include "ace/buffer.hpp"
 #include "ace/compute_pipeline.hpp"
 #include "ace/error.hpp"
+#include "ace/numerical_check.hpp"
+#include "ace/test_status.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +32,11 @@
 #ifndef ACE_MATMUL_TILED_32_SPIRV_PATH
 #error ACE_MATMUL_TILED_32_SPIRV_PATH must be defined by CMake.
 #endif
+#ifdef ACE_HAS_MATMUL_REGISTER2X16
+#ifndef ACE_MATMUL_REGISTER2X16_SPIRV_PATH
+#error ACE_MATMUL_REGISTER2X16_SPIRV_PATH must be defined by CMake.
+#endif
+#endif
 
 namespace {
 
@@ -39,7 +46,8 @@ std::string matmulCapabilityIssue(const ace::VulkanContext& context,
                                   const std::uint32_t tileSize,
                                   const bool usesSharedMemory,
                                   const std::uint32_t groupsX,
-                                  const std::uint32_t groupsY) {
+                                  const std::uint32_t groupsY,
+                                  const std::uint64_t sharedBytesOverride = 0U) {
     const auto& limits = context.deviceInfo().properties.limits;
     if (tileSize > limits.maxComputeWorkGroupSize[0] ||
         tileSize > limits.maxComputeWorkGroupSize[1] ||
@@ -54,7 +62,9 @@ std::string matmulCapabilityIssue(const ace::VulkanContext& context,
     }
 
     if (usesSharedMemory) {
-        const std::uint64_t sharedBytes = 2ULL * tileSize * tileSize * sizeof(float);
+        const std::uint64_t sharedBytes = sharedBytesOverride != 0U
+            ? sharedBytesOverride
+            : 2ULL * tileSize * tileSize * sizeof(float);
         if (sharedBytes > limits.maxComputeSharedMemorySize) {
             return "shared-memory requirement exceeds maxComputeSharedMemorySize";
         }
@@ -196,19 +206,24 @@ void testReduction(ace::VulkanContext& context) {
               << groupCount << " partial sums, exact uint64 CPU total\n";
 }
 
-void testMatmul(ace::VulkanContext& context, const char* shaderPath,
-                const std::uint32_t localSize, const char* label) {
-    constexpr std::uint32_t rows = 37;
-    constexpr std::uint32_t columns = 29;
-    constexpr std::uint32_t inner = 23;
-    const std::uint32_t groupsX = (columns + localSize - 1U) / localSize;
+ace::internal::TestStatus testMatmul(
+                ace::VulkanContext& context, const char* shaderPath,
+                const std::uint32_t localSize, const bool usesSharedMemory,
+                const char* label,
+                const std::uint32_t rows, const std::uint32_t columns,
+                const std::uint32_t inner,
+                const std::uint32_t outputTileColumns = 0U,
+                const std::uint64_t sharedBytesOverride = 0U) {
+    const std::uint32_t outputColumns = outputTileColumns == 0U
+        ? localSize : outputTileColumns;
+    const std::uint32_t groupsX = (columns + outputColumns - 1U) / outputColumns;
     const std::uint32_t groupsY = (rows + localSize - 1U) / localSize;
-    const bool tiled = std::string(label).find("matmul-tiled-") == 0U;
     const std::string capabilityIssue =
-        matmulCapabilityIssue(context, localSize, tiled, groupsX, groupsY);
+        matmulCapabilityIssue(context, localSize, usesSharedMemory, groupsX, groupsY,
+                              sharedBytesOverride);
     if (!capabilityIssue.empty()) {
         std::cout << "[SKIP] " << label << ": " << capabilityIssue << '\n';
-        return;
+        return ace::internal::TestStatus::Skip;
     }
 
     const std::size_t countA = static_cast<std::size_t>(rows) * inner;
@@ -275,16 +290,13 @@ void testMatmul(ace::VulkanContext& context, const char* shaderPath,
     constexpr float absoluteTolerance = 1.0e-4F;
     constexpr float relativeTolerance = 1.0e-4F;
     for (std::size_t i = 0; i < countC; ++i) {
-        const float difference = std::fabs(output[i] - expected[i]);
-        const float tolerance = absoluteTolerance +
-            relativeTolerance * std::fabs(expected[i]);
-        if (difference > tolerance) {
-            throw std::runtime_error(
-                "Matmul mismatch at index " + std::to_string(i) +
-                ": got " + std::to_string(output[i]) +
-                ", expected " + std::to_string(expected[i]) +
-                ", abs error " + std::to_string(difference)
-            );
+        const ace::internal::NumericalCheck check =
+            ace::internal::checkNumericalMatch(
+                output[i], expected[i], absoluteTolerance, relativeTolerance);
+        if (!check.matches) {
+            throw std::runtime_error(ace::internal::numericalMismatchMessage(
+                i, output[i], expected[i], absoluteTolerance, relativeTolerance,
+                check));
         }
     }
 
@@ -292,11 +304,93 @@ void testMatmul(ace::VulkanContext& context, const char* shaderPath,
               << " * " << inner << 'x' << columns
               << ", tolerance abs=" << absoluteTolerance
               << " rel=" << relativeTolerance << '\n';
+    return ace::internal::TestStatus::Pass;
 }
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    bool requireCandidateCoverage = false;
+    for (int index = 1; index < argc; ++index) {
+        const std::string argument = argv[index];
+        if (argument == "--require-candidate-coverage") {
+            requireCandidateCoverage = true;
+        } else {
+            std::cerr << "Unknown argument: " << argument << '\n';
+            return 2;
+        }
+    }
+
+    constexpr std::uint32_t kBaselineScheduled = 6U;
+#ifdef ACE_HAS_MATMUL_REGISTER2X16
+    constexpr bool kCandidateCompiled = true;
+    const struct { std::uint32_t m, k, n; } kCandidateCases[] = {
+        {1U, 1U, 1U}, {15U, 17U, 31U}, {17U, 15U, 33U},
+        {31U, 33U, 17U}, {37U, 23U, 29U}, {65U, 127U, 33U},
+        {129U, 65U, 97U}
+    };
+    constexpr std::uint32_t kCandidateScheduled =
+        static_cast<std::uint32_t>(
+            sizeof(kCandidateCases) / sizeof(kCandidateCases[0]));
+#else
+    constexpr bool kCandidateCompiled = false;
+    constexpr std::uint32_t kCandidateScheduled = 0U;
+#endif
+
+    ace::internal::TestCounts baseline;
+    ace::internal::CandidateCoverage candidate;
+    candidate.enabled = kCandidateCompiled;
+    candidate.scheduled = kCandidateScheduled;
+    candidate.requiredPasses = kCandidateScheduled;
+    if (!kCandidateCompiled) {
+        candidate.counts.disabled = kCandidateScheduled;
+    }
+
+    const auto recordBaseline = [&](const auto& test) {
+        try {
+            baseline.record(test());
+        } catch (...) {
+            baseline.record(ace::internal::TestStatus::Fail);
+            throw;
+        }
+    };
+    const auto recordCandidate = [&](const auto& test) {
+        try {
+            candidate.counts.record(test());
+        } catch (...) {
+            candidate.counts.record(ace::internal::TestStatus::Fail);
+            throw;
+        }
+    };
+    const auto printSummary = [&] {
+        std::cout << "\nCoverage summary:\n"
+                  << "  baseline: "
+                  << ace::internal::testCountsText(kBaselineScheduled, baseline)
+                  << '\n'
+                  << "  candidate: ";
+        if (!kCandidateCompiled) {
+            std::cout << "DISABLED (feature not built)";
+        } else {
+            std::cout << ace::internal::testCountsText(
+                kCandidateScheduled, candidate.counts);
+        }
+        std::cout << '\n';
+
+        const bool everythingPassed =
+            baseline.passed == kBaselineScheduled && baseline.failed == 0 &&
+            baseline.skipped == 0 && baseline.notRun == 0 &&
+            baseline.disabled == 0 && candidate.complete();
+        if (everythingPassed) {
+            std::cout << "ALL PASSED\n";
+        } else if (ace::internal::coverageSucceeded(
+                       baseline, candidate, requireCandidateCoverage)) {
+            std::cout << "PASSED WITH SKIPS, DISABLED, OR PARTIAL COVERAGE\n";
+        } else {
+            std::cout << "FAILED OR CANDIDATE COVERAGE INCOMPLETE\n";
+        }
+    };
+
+    int exitCode = 1;
     try {
         ace::VulkanContext context;
         std::cout << "ACE P7 kernel suite\n"
@@ -304,20 +398,62 @@ int main() {
                   << "Driver: " << context.deviceInfo().driverName << ' '
                   << context.deviceInfo().driverInfo << '\n';
 
-        testCopy(context);
-        testReduction(context);
-        testMatmul(context, ACE_MATMUL_SPIRV_PATH, 8U, "matmul-naive");
-        testMatmul(context, ACE_MATMUL_TILED_8_SPIRV_PATH, 8U, "matmul-tiled-8x8");
-        testMatmul(context, ACE_MATMUL_TILED_SPIRV_PATH, 16U, "matmul-tiled-16x16");
-        testMatmul(context, ACE_MATMUL_TILED_32_SPIRV_PATH, 32U, "matmul-tiled-32x32");
+        recordBaseline([&] {
+            testCopy(context);
+            return ace::internal::TestStatus::Pass;
+        });
+        recordBaseline([&] {
+            testReduction(context);
+            return ace::internal::TestStatus::Pass;
+        });
+        recordBaseline([&] {
+            return testMatmul(context, ACE_MATMUL_SPIRV_PATH, 8U, false,
+                              "matmul-naive", 37U, 29U, 23U);
+        });
+        recordBaseline([&] {
+            return testMatmul(context, ACE_MATMUL_TILED_8_SPIRV_PATH, 8U, true,
+                              "matmul-tiled-8x8", 37U, 29U, 23U);
+        });
+        recordBaseline([&] {
+            return testMatmul(context, ACE_MATMUL_TILED_SPIRV_PATH, 16U, true,
+                              "matmul-tiled-16x16", 37U, 29U, 23U);
+        });
+        recordBaseline([&] {
+            return testMatmul(context, ACE_MATMUL_TILED_32_SPIRV_PATH, 32U, true,
+                              "matmul-tiled-32x32", 37U, 29U, 23U);
+        });
+#ifdef ACE_HAS_MATMUL_REGISTER2X16
+        constexpr std::uint64_t candidateSharedBytes =
+            3ULL * 16U * 16U * sizeof(float);
+        for (const auto& shape : kCandidateCases) {
+            const std::string label = "matmul-register2x16-" +
+                std::to_string(shape.m) + "x" + std::to_string(shape.k) +
+                "x" + std::to_string(shape.n);
+            recordCandidate([&] {
+                return testMatmul(
+                    context, ACE_MATMUL_REGISTER2X16_SPIRV_PATH, 16U, true,
+                    label.c_str(), shape.m, shape.n, shape.k, 32U,
+                    candidateSharedBytes);
+            });
+        }
+#endif
 
-        std::cout << "All P7 kernel correctness tests passed.\n";
-        return 0;
+        exitCode = ace::internal::coverageSucceeded(
+                       baseline, candidate, requireCandidateCoverage)
+            ? 0
+            : 1;
     } catch (const ace::VulkanError& error) {
         std::cerr << "Vulkan failure in " << error.operation()
                   << ": " << error.what() << '\n';
     } catch (const std::exception& error) {
         std::cerr << "P7 kernel suite failed: " << error.what() << '\n';
     }
-    return 1;
+
+    ace::internal::markRemainingNotRun(baseline, kBaselineScheduled);
+    if (kCandidateCompiled) {
+        ace::internal::markRemainingNotRun(
+            candidate.counts, kCandidateScheduled);
+    }
+    printSummary();
+    return exitCode;
 }
