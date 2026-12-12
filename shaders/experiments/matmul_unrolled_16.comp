@@ -1,0 +1,40 @@
+#version 450
+#define TILE_SIZE 16
+layout(local_size_x=TILE_SIZE, local_size_y=TILE_SIZE, local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer A { float a[]; };
+layout(set=0,binding=1,std430) readonly buffer B { float b[]; };
+layout(set=0,binding=2,std430) writeonly buffer C { float c[]; };
+layout(push_constant) uniform Dims { uint rows; uint columns; uint inner; } dims;
+shared float tileA[TILE_SIZE][TILE_SIZE];
+shared float tileB[TILE_SIZE][TILE_SIZE];
+void main() {
+    uint lx=gl_LocalInvocationID.x, ly=gl_LocalInvocationID.y;
+    uint col=gl_WorkGroupID.x*TILE_SIZE+lx;
+    uint row=gl_WorkGroupID.y*TILE_SIZE+ly;
+    float sum=0.0;
+    uint tileCount=(dims.inner+TILE_SIZE-1u)/TILE_SIZE;
+    for(uint tile=0u;tile<tileCount;++tile) {
+        uint ak=tile*TILE_SIZE+lx, bk=tile*TILE_SIZE+ly;
+        tileA[ly][lx]=(row<dims.rows&&ak<dims.inner)?a[row*dims.inner+ak]:0.0;
+        tileB[ly][lx]=(bk<dims.inner&&col<dims.columns)?b[bk*dims.columns+col]:0.0;
+        barrier();
+        sum += tileA[ly][0] * tileB[0][lx];
+        sum += tileA[ly][1] * tileB[1][lx];
+        sum += tileA[ly][2] * tileB[2][lx];
+        sum += tileA[ly][3] * tileB[3][lx];
+        sum += tileA[ly][4] * tileB[4][lx];
+        sum += tileA[ly][5] * tileB[5][lx];
+        sum += tileA[ly][6] * tileB[6][lx];
+        sum += tileA[ly][7] * tileB[7][lx];
+        sum += tileA[ly][8] * tileB[8][lx];
+        sum += tileA[ly][9] * tileB[9][lx];
+        sum += tileA[ly][10] * tileB[10][lx];
+        sum += tileA[ly][11] * tileB[11][lx];
+        sum += tileA[ly][12] * tileB[12][lx];
+        sum += tileA[ly][13] * tileB[13][lx];
+        sum += tileA[ly][14] * tileB[14][lx];
+        sum += tileA[ly][15] * tileB[15][lx];
+        barrier();
+    }
+    if(row<dims.rows&&col<dims.columns)c[row*dims.columns+col]=sum;
+}

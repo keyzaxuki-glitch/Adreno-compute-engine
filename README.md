@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P1–P7 and P9–P12 validated; P8 performance tuning in progress — v0.1.0**
+> **Project status: P1–P7 and P9–P12 validated; P8 register2x16 temporary default, repeatability benchmark pending — v0.1.0**
 >
-> The synchronous and asynchronous public APIs, buffer-copy operations, batched dispatch, and baseline kernels have passed physical Joyeuse Adreno 618 validation with Mesa Turnip 26.1.6. P12 asynchronous submissions retain descriptor snapshots and referenced resources until GPU completion. P8 tiled matmul testing found 16x16 to be the leading variant across 256², 512², and 1024² workloads; broader tuning and final regression validation remain in progress.
+> The synchronous and asynchronous public APIs, buffer-copy operations, batched dispatch, and baseline kernels have passed physical Joyeuse Adreno 618 validation with Mesa Turnip 26.1.6. P12 asynchronous submissions retain descriptor snapshots and referenced resources until GPU completion. P8 tiled matmul testing found 16x16 to be the leading variant across 256², 512², and 1024² workloads. The 16-wide tiled matmul selector now defaults to the register2x16 implementation as a temporary candidate; the original tiled-16 shader remains available for comparison. The final default decision awaits the repeatability benchmark campaign.
 
 ## Hardware device selection
 
@@ -477,6 +477,8 @@ Do not assume that a larger tile, more dispatch rows, or a larger workgroup is a
 
 ## 9. Benchmark methodology
 
+The `ace-kernel-bench matmul-tiled-16` selector uses the register2x16 implementation as its temporary default. Use `matmul-tiled-16-baseline` (or the legacy `matmul-tiled` selector) to run the original 16x16 shader for comparison. This selection does not change the public ACE API. The register2x16 shader is built in standard configurations; `ACE_BUILD_OPT_EXPERIMENTS` continues to control separate exploratory variants such as loop unrolling. The existing benchmark data is not sufficient for a final default decision; paired repeatability measurements are still pending.
+
 Benchmark results are meaningful only when the workload and timing boundaries are documented.
 
 ### 9.1 Required procedure
@@ -741,7 +743,7 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P7 vector-add regression test passed after kernel-suite integration.
 - [x] P8 copy/reduction/matmul benchmark harness with per-iteration CPU-reference validation; baseline measurements recorded on Joyeuse.
 - [x] P8 tiled matmul 8x8/16x16/32x32 variants and CPU-reference tests, including non-multiple edge dimensions.
-- [x] P8 physical Adreno 618 tile sweep at 256², 512², and 1024²; 16x16 led all three sizes and remains the default candidate.
+- [x] P8 physical Adreno 618 tile sweep at 256², 512², and 1024²; 16x16 led all three sizes and remains the measured baseline. Register2x16 is the temporary default candidate pending repeatability validation.
 - [x] P8 larger tiled-matmul correctness and benchmark runs at 1536² and 1792² on Joyeuse; 16x16 remains the measured baseline.
 - [ ] P8 broader workload/thermal repeatability sweep.
 - [x] P9 reusable Engine/StorageBuffer/ComputeKernel API and installed ACE::Core CMake package.

@@ -13,6 +13,8 @@ option(ACE_BUILD_EXAMPLES "Build the public API example" ON)
 option(ACE_DEVELOPMENT_MODE "Enable Development-mode diagnostics and assertions" OFF)
 option(ACE_VALIDATE_SPIRV "Validate generated SPIR-V with spirv-val" ${ACE_DEVELOPMENT_MODE})
 option(ACE_ENABLE_GPU_TESTS "Register tests that require a physical Vulkan compute device" OFF)
+option(ACE_BUILD_OPT_EXPERIMENTS "Build isolated experimental matmul shader variants" OFF)
+option(ACE_REQUIRE_CANDIDATE_COVERAGE "Require full register2x16 candidate test coverage" OFF)
 
 if(ACE_DEVELOPMENT_MODE AND CMAKE_BUILD_TYPE AND
    NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -95,6 +97,9 @@ if(ACE_BUILD_COMPUTE_TEST)
 
     function(ace_compile_shader shader_name)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader_name}.comp")
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/experiments/${shader_name}.comp")
+            set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/experiments/${shader_name}.comp")
+        endif()
         set(output "${ACE_SHADER_OUTPUT_DIR}/${shader_name}.spv")
         if(ACE_VALIDATE_SPIRV)
             add_custom_command(
@@ -132,6 +137,10 @@ if(ACE_BUILD_COMPUTE_TEST)
     ace_compile_shader(matmul_tiled_8)
     ace_compile_shader(matmul_tiled)
     ace_compile_shader(matmul_tiled_32)
+    ace_compile_shader(matmul_register2x16)
+    if(ACE_BUILD_OPT_EXPERIMENTS)
+        ace_compile_shader(matmul_unrolled_16)
+    endif()
     add_custom_target(ace-shaders DEPENDS ${ACE_SHADER_OUTPUTS})
 
     add_executable(ace-vector-add-test tests/vector_add.cpp)
@@ -153,6 +162,9 @@ if(ACE_BUILD_COMPUTE_TEST)
     add_executable(ace-kernel-test tests/kernel_suite.cpp)
     add_dependencies(ace-kernel-test ace-shaders)
     target_link_libraries(ace-kernel-test PRIVATE ace_core)
+    target_include_directories(ace-kernel-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/internal"
+    )
     target_compile_definitions(ace-kernel-test PRIVATE
         ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
@@ -160,6 +172,10 @@ if(ACE_BUILD_COMPUTE_TEST)
         ACE_MATMUL_TILED_8_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_8.spv"
         ACE_MATMUL_TILED_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled.spv"
         ACE_MATMUL_TILED_32_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_32.spv"
+    )
+    target_compile_definitions(ace-kernel-test PRIVATE
+        ACE_HAS_MATMUL_REGISTER2X16=1
+        ACE_MATMUL_REGISTER2X16_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_register2x16.spv"
     )
     ace_apply_build_settings(ace-kernel-test)
 
@@ -172,15 +188,28 @@ if(ACE_BUILD_COMPUTE_TEST)
     target_link_libraries(ace-parallel-for-rows-test PRIVATE Threads::Threads)
     ace_apply_build_settings(ace-parallel-for-rows-test)
 
+    add_executable(ace-numerical-check-test tests/numerical_checks.cpp)
+    target_include_directories(ace-numerical-check-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/internal"
+    )
+    ace_apply_build_settings(ace-numerical-check-test)
+
     enable_testing()
     add_test(
         NAME ace-parallel-for-rows
         COMMAND $<TARGET_FILE:ace-parallel-for-rows-test>
     )
+    add_test(
+        NAME ace-numerical-check
+        COMMAND $<TARGET_FILE:ace-numerical-check-test>
+    )
 
     add_executable(ace-kernel-bench benchmarks/kernel_bench.cpp)
     add_dependencies(ace-kernel-bench ace-shaders)
     target_link_libraries(ace-kernel-bench PRIVATE ace_core Threads::Threads)
+    target_include_directories(ace-kernel-bench PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/internal"
+    )
     target_compile_definitions(ace-kernel-bench PRIVATE
         ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
@@ -189,6 +218,14 @@ if(ACE_BUILD_COMPUTE_TEST)
         ACE_MATMUL_TILED_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled.spv"
         ACE_MATMUL_TILED_32_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_32.spv"
     )
+    target_compile_definitions(ace-kernel-bench PRIVATE
+        ACE_MATMUL_REGISTER2X16_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_register2x16.spv"
+    )
+    if(ACE_BUILD_OPT_EXPERIMENTS)
+        target_compile_definitions(ace-kernel-bench PRIVATE
+            ACE_MATMUL_UNROLLED_16_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_unrolled_16.spv"
+        )
+    endif()
     ace_apply_build_settings(ace-kernel-bench)
 
     add_executable(ace-public-api-test tests/public_api.cpp)
@@ -223,7 +260,13 @@ if(ACE_ENABLE_GPU_TESTS)
     add_test(NAME ace-device-info COMMAND $<TARGET_FILE:ace-device-info>)
     add_test(NAME ace-buffer-roundtrip COMMAND $<TARGET_FILE:ace-buffer-test>)
     add_test(NAME ace-vector-add COMMAND $<TARGET_FILE:ace-vector-add-test>)
-    add_test(NAME ace-kernel-suite COMMAND $<TARGET_FILE:ace-kernel-test>)
+    if(ACE_REQUIRE_CANDIDATE_COVERAGE)
+        set(ACE_KERNEL_SUITE_ARGS --require-candidate-coverage)
+    else()
+        set(ACE_KERNEL_SUITE_ARGS)
+    endif()
+    add_test(NAME ace-kernel-suite
+             COMMAND $<TARGET_FILE:ace-kernel-test> ${ACE_KERNEL_SUITE_ARGS})
     add_test(NAME ace-public-api-example COMMAND $<TARGET_FILE:ace-vector-add-example>)
     add_test(NAME ace-public-api-contract COMMAND $<TARGET_FILE:ace-public-api-test>)
     set_tests_properties(
