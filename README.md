@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P1–P7 and P9–P12 validated; P8 performance tuning in progress — v0.1.0**
+> **Project status: P1–P7 and P9–P12 validated; P8 tiled matmul default promoted to register2x16 — v0.1.0**
 >
-> The synchronous and asynchronous public APIs, buffer-copy operations, batched dispatch, and baseline kernels have passed physical Joyeuse Adreno 618 validation with Mesa Turnip 26.1.6. P12 asynchronous submissions retain descriptor snapshots and referenced resources until GPU completion. P8 tiled matmul testing found 16x16 to be the leading variant across 256², 512², and 1024² workloads; broader tuning and final regression validation remain in progress.
+> The synchronous and asynchronous public APIs, buffer-copy operations, batched dispatch, and kernels have passed physical Joyeuse Adreno 618 validation with Mesa Turnip 26.1.6. The default 16-wide tiled matmul selector now uses the register2x16 shader; the original tiled-16 shader remains available as a benchmark fallback.
 
 ## Hardware device selection
 
@@ -476,6 +476,8 @@ Implementation sequence:
 Do not assume that a larger tile, more dispatch rows, or a larger workgroup is always faster. Adreno 618 tuning must be based on measured results.
 
 ## 9. Benchmark methodology
+
+The `ace-kernel-bench matmul-tiled-16` selector uses the register2x16 implementation by default. Use `matmul-tiled-16-baseline` (or the legacy `matmul-tiled` selector) to run the original 16x16 shader for comparison. This selection does not change the public ACE API. The register2x16 shader is built in standard configurations; `ACE_BUILD_OPT_EXPERIMENTS` continues to control separate exploratory variants such as loop unrolling.
 
 Benchmark results are meaningful only when the workload and timing boundaries are documented.
 

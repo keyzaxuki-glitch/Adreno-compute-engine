@@ -30,6 +30,11 @@
 #ifndef ACE_MATMUL_TILED_32_SPIRV_PATH
 #error ACE_MATMUL_TILED_32_SPIRV_PATH must be defined by CMake.
 #endif
+#ifdef ACE_HAS_MATMUL_REGISTER2X16
+#ifndef ACE_MATMUL_REGISTER2X16_SPIRV_PATH
+#error ACE_MATMUL_REGISTER2X16_SPIRV_PATH must be defined by CMake.
+#endif
+#endif
 
 namespace {
 
@@ -39,7 +44,8 @@ std::string matmulCapabilityIssue(const ace::VulkanContext& context,
                                   const std::uint32_t tileSize,
                                   const bool usesSharedMemory,
                                   const std::uint32_t groupsX,
-                                  const std::uint32_t groupsY) {
+                                  const std::uint32_t groupsY,
+                                  const std::uint64_t sharedBytesOverride = 0U) {
     const auto& limits = context.deviceInfo().properties.limits;
     if (tileSize > limits.maxComputeWorkGroupSize[0] ||
         tileSize > limits.maxComputeWorkGroupSize[1] ||
@@ -54,7 +60,9 @@ std::string matmulCapabilityIssue(const ace::VulkanContext& context,
     }
 
     if (usesSharedMemory) {
-        const std::uint64_t sharedBytes = 2ULL * tileSize * tileSize * sizeof(float);
+        const std::uint64_t sharedBytes = sharedBytesOverride != 0U
+            ? sharedBytesOverride
+            : 2ULL * tileSize * tileSize * sizeof(float);
         if (sharedBytes > limits.maxComputeSharedMemorySize) {
             return "shared-memory requirement exceeds maxComputeSharedMemorySize";
         }
@@ -197,15 +205,19 @@ void testReduction(ace::VulkanContext& context) {
 }
 
 void testMatmul(ace::VulkanContext& context, const char* shaderPath,
-                const std::uint32_t localSize, const char* label) {
-    constexpr std::uint32_t rows = 37;
-    constexpr std::uint32_t columns = 29;
-    constexpr std::uint32_t inner = 23;
-    const std::uint32_t groupsX = (columns + localSize - 1U) / localSize;
+                const std::uint32_t localSize, const char* label,
+                const std::uint32_t rows, const std::uint32_t columns,
+                const std::uint32_t inner,
+                const std::uint32_t outputTileColumns = 0U,
+                const std::uint64_t sharedBytesOverride = 0U) {
+    const std::uint32_t outputColumns = outputTileColumns == 0U
+        ? localSize : outputTileColumns;
+    const std::uint32_t groupsX = (columns + outputColumns - 1U) / outputColumns;
     const std::uint32_t groupsY = (rows + localSize - 1U) / localSize;
     const bool tiled = std::string(label).find("matmul-tiled-") == 0U;
     const std::string capabilityIssue =
-        matmulCapabilityIssue(context, localSize, tiled, groupsX, groupsY);
+        matmulCapabilityIssue(context, localSize, tiled, groupsX, groupsY,
+                              sharedBytesOverride);
     if (!capabilityIssue.empty()) {
         std::cout << "[SKIP] " << label << ": " << capabilityIssue << '\n';
         return;
@@ -306,10 +318,27 @@ int main() {
 
         testCopy(context);
         testReduction(context);
-        testMatmul(context, ACE_MATMUL_SPIRV_PATH, 8U, "matmul-naive");
-        testMatmul(context, ACE_MATMUL_TILED_8_SPIRV_PATH, 8U, "matmul-tiled-8x8");
-        testMatmul(context, ACE_MATMUL_TILED_SPIRV_PATH, 16U, "matmul-tiled-16x16");
-        testMatmul(context, ACE_MATMUL_TILED_32_SPIRV_PATH, 32U, "matmul-tiled-32x32");
+        testMatmul(context, ACE_MATMUL_SPIRV_PATH, 8U, "matmul-naive", 37U, 29U, 23U);
+        testMatmul(context, ACE_MATMUL_TILED_8_SPIRV_PATH, 8U, "matmul-tiled-8x8", 37U, 29U, 23U);
+        testMatmul(context, ACE_MATMUL_TILED_SPIRV_PATH, 16U, "matmul-tiled-16x16", 37U, 29U, 23U);
+        testMatmul(context, ACE_MATMUL_TILED_32_SPIRV_PATH, 32U, "matmul-tiled-32x32", 37U, 29U, 23U);
+#ifdef ACE_HAS_MATMUL_REGISTER2X16
+        constexpr std::uint64_t candidateSharedBytes =
+            3ULL * 16U * 16U * sizeof(float);
+        const struct { std::uint32_t m, k, n; } candidateCases[] = {
+            {1U, 1U, 1U}, {15U, 17U, 31U}, {17U, 15U, 33U},
+            {31U, 33U, 17U}, {37U, 23U, 29U}, {65U, 127U, 33U},
+            {129U, 65U, 97U}
+        };
+        for (const auto& shape : candidateCases) {
+            const std::string label = "matmul-register2x16-" +
+                std::to_string(shape.m) + "x" + std::to_string(shape.k) +
+                "x" + std::to_string(shape.n);
+            testMatmul(context, ACE_MATMUL_REGISTER2X16_SPIRV_PATH, 16U,
+                       label.c_str(), shape.m, shape.n, shape.k, 32U,
+                       candidateSharedBytes);
+        }
+#endif
 
         std::cout << "All P7 kernel correctness tests passed.\n";
         return 0;
