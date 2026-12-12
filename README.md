@@ -727,7 +727,7 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P3 RAII buffers, memory-type selection, mapped access, and non-coherent flush/invalidate implementation.
 - [x] P3 host-visible buffer round-trip verified on Joyeuse / Adreno 618.
 - [x] P3 staged GPU buffer-copy path, barriers, fence wait, and repeated round-trip verified on Joyeuse.
-- [ ] P3 non-coherent readback and extended resource-lifetime validation.
+- [x] P3 non-coherent upload/readback and Buffer move/self-move checks passed on Joyeuse / Adreno 618.
 - [x] P4 SPIR-V loader, storage descriptors, compute pipeline, push constants, and dispatch.
 - [x] P4 device-local vector-add GPU test passed on Joyeuse / Adreno 618 (10,003 elements, three iterations, exact CPU-reference match).
 - [x] P5 repeated dispatch/readback synchronization path verified by the vector-add test.
@@ -776,6 +776,10 @@ Run the staged GPU buffer-copy test:
 The test creates three buffers: host-visible upload, device-local storage, and host-visible readback. It copies 4096 `uint32_t` values through the GPU transfer path, reads them back, and validates three consecutive rounds. It also reports the selected memory types and host/device memory properties.
 
 `Buffer::copyTo()` is synchronous in this milestone: it records a one-time command buffer, inserts the caller-declared source and destination buffer barriers, submits to the selected compute queue, and waits on a fence. Queue and command-pool operations are serialized per `VulkanContext`. The context must outlive its buffers. For later compute-to-transfer copies, pass the actual source stage/access; the default is intended for host-written source data.
+
+The buffer regression test checks compatible memory types against each staging buffer's `memoryTypeBits`, size, and usage. It excludes `HOST_COHERENT` only when that specific buffer supports a usable host-visible non-coherent type; otherwise it reports the coherent fallback. Upload then exercises `vkFlushMappedMemoryRanges()`, and readback exercises `vkInvalidateMappedMemoryRanges()` after the GPU fence completes. The test reports both memory type indices, coherence flags, `nonCoherentAtomSize`, and offsets.
+
+The same test covers Buffer move construction, move assignment, self-move assignment, and a host write/read round-trip after transfer. It also rejects a deterministic no-compatible-memory selection after buffer creation and proceeds with valid allocations to check that the context remains usable.
 
 ## P4 vector-add compute smoke test
 

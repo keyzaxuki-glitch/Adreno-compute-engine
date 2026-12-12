@@ -41,7 +41,8 @@ Buffer::Buffer(
     const VkDeviceSize size,
     const VkBufferUsageFlags usage,
     const VkMemoryPropertyFlags requiredProperties,
-    const VkMemoryPropertyFlags preferredProperties
+    const VkMemoryPropertyFlags preferredProperties,
+    const VkMemoryPropertyFlags excludedProperties
 )
     : context_(&context), size_(size), usage_(usage) {
     if (size == 0U) {
@@ -82,6 +83,7 @@ Buffer::Buffer(
             if ((requirements.memoryTypeBits & (1U << index)) == 0U) continue;
             const auto flags = memory.memoryTypes[index].propertyFlags;
             if ((flags & requiredProperties) != requiredProperties) continue;
+            if ((flags & excludedProperties) != 0U) continue;
 
             const VkMemoryPropertyFlags discouraged =
                 VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT |
