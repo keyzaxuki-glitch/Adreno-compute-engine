@@ -13,6 +13,7 @@ option(ACE_BUILD_EXAMPLES "Build the public API example" ON)
 option(ACE_DEVELOPMENT_MODE "Enable Development-mode diagnostics and assertions" OFF)
 option(ACE_VALIDATE_SPIRV "Validate generated SPIR-V with spirv-val" ${ACE_DEVELOPMENT_MODE})
 option(ACE_ENABLE_GPU_TESTS "Register tests that require a physical Vulkan compute device" OFF)
+option(ACE_BUILD_OPT_EXPERIMENTS "Build isolated experimental matmul shader variants" OFF)
 
 if(ACE_DEVELOPMENT_MODE AND CMAKE_BUILD_TYPE AND
    NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -95,6 +96,9 @@ if(ACE_BUILD_COMPUTE_TEST)
 
     function(ace_compile_shader shader_name)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader_name}.comp")
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/experiments/${shader_name}.comp")
+            set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/experiments/${shader_name}.comp")
+        endif()
         set(output "${ACE_SHADER_OUTPUT_DIR}/${shader_name}.spv")
         if(ACE_VALIDATE_SPIRV)
             add_custom_command(
@@ -132,6 +136,10 @@ if(ACE_BUILD_COMPUTE_TEST)
     ace_compile_shader(matmul_tiled_8)
     ace_compile_shader(matmul_tiled)
     ace_compile_shader(matmul_tiled_32)
+    ace_compile_shader(matmul_register2x16)
+    if(ACE_BUILD_OPT_EXPERIMENTS)
+        ace_compile_shader(matmul_unrolled_16)
+    endif()
     add_custom_target(ace-shaders DEPENDS ${ACE_SHADER_OUTPUTS})
 
     add_executable(ace-vector-add-test tests/vector_add.cpp)
@@ -161,6 +169,10 @@ if(ACE_BUILD_COMPUTE_TEST)
         ACE_MATMUL_TILED_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled.spv"
         ACE_MATMUL_TILED_32_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_32.spv"
     )
+    target_compile_definitions(ace-kernel-test PRIVATE
+        ACE_HAS_MATMUL_REGISTER2X16=1
+        ACE_MATMUL_REGISTER2X16_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_register2x16.spv"
+    )
     ace_apply_build_settings(ace-kernel-test)
 
     find_package(Threads REQUIRED)
@@ -189,6 +201,14 @@ if(ACE_BUILD_COMPUTE_TEST)
         ACE_MATMUL_TILED_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled.spv"
         ACE_MATMUL_TILED_32_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_32.spv"
     )
+    target_compile_definitions(ace-kernel-bench PRIVATE
+        ACE_MATMUL_REGISTER2X16_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_register2x16.spv"
+    )
+    if(ACE_BUILD_OPT_EXPERIMENTS)
+        target_compile_definitions(ace-kernel-bench PRIVATE
+            ACE_MATMUL_UNROLLED_16_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_unrolled_16.spv"
+        )
+    endif()
     ace_apply_build_settings(ace-kernel-bench)
 
     add_executable(ace-public-api-test tests/public_api.cpp)

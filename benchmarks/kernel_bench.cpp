@@ -37,6 +37,12 @@
 #ifndef ACE_MATMUL_TILED_32_SPIRV_PATH
 #error ACE_MATMUL_TILED_32_SPIRV_PATH must be defined by CMake.
 #endif
+#ifdef ACE_MATMUL_UNROLLED_16_SPIRV_PATH
+#define ACE_HAS_MATMUL_UNROLLED_16 1
+#endif
+#ifdef ACE_MATMUL_REGISTER2X16_SPIRV_PATH
+#define ACE_HAS_MATMUL_REGISTER2X16 1
+#endif
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -59,6 +65,8 @@ struct Samples {
     std::vector<double> readback;
     std::vector<double> endToEnd;
     std::vector<double> cpuValidation;
+    std::uint32_t warmupCorrectnessPasses = 0U;
+    std::uint32_t measuredCorrectnessPasses = 0U;
 };
 
 struct MatmulDimensions {
@@ -89,13 +97,20 @@ std::uint32_t parseU32(const char* raw, const std::string& option) {
 
 Config parseArgs(int argc, char** argv) {
     if (argc < 2) {
-        throw std::invalid_argument("Usage: ace-kernel-bench <copy|reduction|matmul|matmul-tiled-8|matmul-tiled-16|matmul-tiled-32> [options]");
+        throw std::invalid_argument("Usage: ace-kernel-bench <copy|reduction|matmul|matmul-tiled-8|matmul-tiled-16|matmul-tiled-16-baseline|matmul-tiled-32> [options]");
     }
     Config c;
     c.kernel = argv[1];
     if (c.kernel != "copy" && c.kernel != "reduction" && c.kernel != "matmul" &&
         c.kernel != "matmul-tiled" && c.kernel != "matmul-tiled-8" &&
-        c.kernel != "matmul-tiled-16" && c.kernel != "matmul-tiled-32") {
+        c.kernel != "matmul-tiled-16" && c.kernel != "matmul-tiled-16-baseline" &&
+        c.kernel != "matmul-tiled-32") {
+#ifdef ACE_HAS_MATMUL_UNROLLED_16
+        if (c.kernel != "matmul-unrolled-16")
+#endif
+#ifdef ACE_HAS_MATMUL_REGISTER2X16
+        if (c.kernel != "matmul-register2x16")
+#endif
         throw std::invalid_argument("Kernel must be copy, reduction, matmul, or a supported matmul-tiled variant");
     }
     for (int i = 2; i < argc; ++i) {
@@ -114,7 +129,15 @@ Config parseArgs(int argc, char** argv) {
     if (c.iterations == 0U) throw std::invalid_argument("--iterations must be greater than zero");
     const bool isMatmul = c.kernel == "matmul" || c.kernel == "matmul-tiled" ||
                           c.kernel == "matmul-tiled-8" || c.kernel == "matmul-tiled-16" ||
-                          c.kernel == "matmul-tiled-32";
+                          c.kernel == "matmul-tiled-16-baseline" ||
+                          c.kernel == "matmul-tiled-32"
+#ifdef ACE_HAS_MATMUL_UNROLLED_16
+                          || c.kernel == "matmul-unrolled-16"
+#endif
+#ifdef ACE_HAS_MATMUL_REGISTER2X16
+                          || c.kernel == "matmul-register2x16"
+#endif
+                          ;
     if (!isMatmul && c.elements == 0U) {
         throw std::invalid_argument("--elements must be greater than zero");
     }
@@ -148,7 +171,8 @@ std::string matmulCapabilityIssue(const ace::VulkanContext& context,
                                   const std::uint32_t tileSize,
                                   const bool usesSharedMemory,
                                   const std::uint32_t groupsX,
-                                  const std::uint32_t groupsY) {
+                                  const std::uint32_t groupsY,
+                                  const std::uint64_t sharedBytesOverride = 0U) {
     const auto& limits = context.deviceInfo().properties.limits;
     if (tileSize > limits.maxComputeWorkGroupSize[0] ||
         tileSize > limits.maxComputeWorkGroupSize[1] ||
@@ -163,7 +187,9 @@ std::string matmulCapabilityIssue(const ace::VulkanContext& context,
     }
 
     if (usesSharedMemory) {
-        const std::uint64_t sharedBytes = 2ULL * tileSize * tileSize * sizeof(float);
+        const std::uint64_t sharedBytes = sharedBytesOverride != 0U
+            ? sharedBytesOverride
+            : 2ULL * tileSize * tileSize * sizeof(float);
         if (sharedBytes > limits.maxComputeSharedMemorySize) {
             return "shared-memory requirement exceeds maxComputeSharedMemorySize";
         }
@@ -231,6 +257,11 @@ Samples benchmark(ace::GpuProfiler& profiler, const Config& config,
         validateFn();
         const auto validationEnd = Clock::now();
         if (collect) {
+            ++s.measuredCorrectnessPasses;
+        } else {
+            ++s.warmupCorrectnessPasses;
+        }
+        if (collect) {
             s.upload.push_back(elapsedUs(uploadStart, uploadEnd));
             s.cpu.push_back(profile.cpuSubmitAndWaitNanoseconds / 1000.0);
             s.readback.push_back(elapsedUs(readStart, readEnd));
@@ -293,6 +324,11 @@ void printSamples(const Samples& s) {
     std::cout << std::fixed << std::setprecision(2);
     printStats("Upload", s.upload);
     printStats("GPU command interval", s.gpu);
+    std::cout << "GPU iteration samples [us]:";
+    for (std::size_t i = 0; i < s.gpu.size(); ++i) {
+        std::cout << (i == 0U ? " " : ",") << s.gpu[i];
+    }
+    std::cout << '\n';
     printStats("CPU submit + wait", s.cpu);
     printStats("Readback", s.readback);
     printStats("End-to-end", s.endToEnd);
@@ -402,26 +438,46 @@ void runReduction(ace::VulkanContext& context, ace::GpuProfiler& profiler, const
 
 void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Config& c) {
     std::uint32_t local = 8U;
+    std::uint32_t outputTileColumns = 8U;
+    std::uint64_t sharedBytesOverride = 0U;
     std::string shaderPath = ACE_MATMUL_SPIRV_PATH;
     std::string variant = "naive-8x8";
     if (c.kernel == "matmul-tiled-8") {
         local = 8U;
+        outputTileColumns = 8U;
         shaderPath = ACE_MATMUL_TILED_8_SPIRV_PATH;
         variant = "tiled-8x8";
-    } else if (c.kernel == "matmul-tiled" || c.kernel == "matmul-tiled-16") {
+    } else if (c.kernel == "matmul-tiled" || c.kernel == "matmul-tiled-16-baseline") {
         local = 16U;
+        outputTileColumns = 16U;
         shaderPath = ACE_MATMUL_TILED_SPIRV_PATH;
         variant = "tiled-16x16";
     } else if (c.kernel == "matmul-tiled-32") {
         local = 32U;
+        outputTileColumns = 32U;
         shaderPath = ACE_MATMUL_TILED_32_SPIRV_PATH;
         variant = "tiled-32x32";
+#ifdef ACE_HAS_MATMUL_UNROLLED_16
+    } else if (c.kernel == "matmul-unrolled-16") {
+        local = 16U;
+        outputTileColumns = 16U;
+        shaderPath = ACE_MATMUL_UNROLLED_16_SPIRV_PATH;
+        variant = "tiled-16x16-unrolled";
+#endif
+#ifdef ACE_HAS_MATMUL_REGISTER2X16
+    } else if (c.kernel == "matmul-register2x16" || c.kernel == "matmul-tiled-16") {
+        local = 16U;
+        outputTileColumns = 32U;
+        sharedBytesOverride = 3ULL * 16U * 16U * sizeof(float);
+        shaderPath = ACE_MATMUL_REGISTER2X16_SPIRV_PATH;
+        variant = "tiled-16x32-register2";
+#endif
     }
     const std::uint32_t m = c.rows, k = c.inner, n = c.columns;
-    const std::uint32_t gx = groupsFor(n, local), gy = groupsFor(m, local);
+    const std::uint32_t gx = groupsFor(n, outputTileColumns), gy = groupsFor(m, local);
     const bool tiled = variant.find("tiled-") == 0U;
     const std::string capabilityIssue =
-        matmulCapabilityIssue(context, local, tiled, gx, gy);
+        matmulCapabilityIssue(context, local, tiled, gx, gy, sharedBytesOverride);
     if (!capabilityIssue.empty()) {
         throw std::runtime_error("Unsupported " + variant + " variant: " +
                                  capabilityIssue);
@@ -509,14 +565,26 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
 
     const double operations = 2.0 * static_cast<double>(m) *
                               static_cast<double>(n) * static_cast<double>(k);
+    if (s.warmupCorrectnessPasses != c.warmup ||
+        s.measuredCorrectnessPasses != c.iterations) {
+        throw std::runtime_error("Matmul correctness validation count mismatch.");
+    }
     std::cout << "Kernel variant: " << variant
+              << "\nKernel selector: " << c.kernel
+              << "\nShader SPIR-V: " << shaderPath
               << "\nDimensions: " << m << 'x' << k << " * " << k << 'x' << n
               << "\nBytes A/B/C: " << bytesA << " / " << bytesB << " / " << bytesC
               << "\nLocal size: " << local << 'x' << local
+              << "\nOutput tile columns: " << outputTileColumns
               << "\nWorkgroups: " << gx << 'x' << gy
               << "\nCPU reference time [ms]: " << std::fixed << std::setprecision(2)
               << referenceMs
-              << "\nCorrectness: parallel FP32 CPU reference, abs/rel tolerance 1e-4 every iteration\n";
+              << "\nCorrectness: parallel FP32 CPU reference, abs/rel tolerance 1e-4 every iteration"
+              << "\nCorrectness validation: warmup_passed=" << s.warmupCorrectnessPasses
+              << " warmup_expected=" << c.warmup
+              << " measured_passed=" << s.measuredCorrectnessPasses
+              << " measured_expected=" << c.iterations
+              << " status=PASS abs_tol=1e-4 rel_tol=1e-4\n";
     printSamples(s);
     const double gpuUs = median(s.gpu);
     if (gpuUs > 0.0) {
@@ -542,7 +610,7 @@ int main(int argc, char** argv) {
                   << ": " << error.what() << '\n';
     } catch (const std::exception& error) {
         std::cerr << "Kernel benchmark failed: " << error.what() << '\n'
-                  << "Usage: ace-kernel-bench <copy|reduction|matmul|matmul-tiled-8|matmul-tiled-16|matmul-tiled-32> [options]\n"
+                  << "Usage: ace-kernel-bench <copy|reduction|matmul|matmul-tiled-8|matmul-tiled-16|matmul-tiled-16-baseline|matmul-tiled-32> [options]\n"
                   << "  --elements N --rows N --inner N --columns N\n"
                   << "  --warmup N --iterations N --cpu-threads N\n";
     }
