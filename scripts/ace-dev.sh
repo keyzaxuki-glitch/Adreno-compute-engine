@@ -20,10 +20,20 @@ Usage:
   ./scripts/ace-dev.sh kernel-test
   ./scripts/ace-dev.sh public-api
   ./scripts/ace-dev.sh public-api-test
-  ./scripts/ace-dev.sh benchmark <copy|reduction|matmul|matmul-tiled-8|matmul-tiled-16|matmul-tiled-32> [args...]
+  ./scripts/ace-dev.sh benchmark <copy|reduction|matmul|matmul-tiled|matmul-tiled-8|matmul-tiled-16|matmul-tiled-16-baseline|matmul-register2x16|matmul-tiled-32> [args...]
   ./scripts/ace-dev.sh async-benchmark [--elements N] [--warmup N] [--iterations N]
 
+matmul-tiled-16 temporarily resolves to matmul-register2x16.
+Use matmul-tiled-16-baseline (or legacy matmul-tiled) for the original 16x16 kernel.
+
 The script refuses to build or run from a Production/Release build directory.
+
+Physical Adreno 618 release gate (see README section 13):
+  cmake -S . -B build/physical -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DACE_DEVELOPMENT_MODE=ON -DACE_ENABLE_GPU_TESTS=ON \
+    -DACE_REQUIRE_CANDIDATE_COVERAGE=ON
+  cmake --build build/physical --parallel 4
+  ctest --test-dir build/physical --output-on-failure
 USAGE
 }
 

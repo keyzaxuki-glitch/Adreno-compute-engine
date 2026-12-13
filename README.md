@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P1–P7 and P9–P12 validated; P8 register2x16 temporary default, repeatability benchmark pending — v0.1.0**
+> **Project status: P1–P7 and P9–P12 validated; P8 register2x16 temporary default, physical validation and repeatability benchmark pending — v0.1.0**
 >
-> The synchronous and asynchronous public APIs, buffer-copy operations, batched dispatch, and baseline kernels have passed physical Joyeuse Adreno 618 validation with Mesa Turnip 26.1.6. P12 asynchronous submissions retain descriptor snapshots and referenced resources until GPU completion. P8 tiled matmul testing found 16x16 to be the leading variant across 256², 512², and 1024² workloads. The 16-wide tiled matmul selector now defaults to the register2x16 implementation as a temporary candidate; the original tiled-16 shader remains available for comparison. The final default decision awaits the repeatability benchmark campaign.
+> The synchronous and asynchronous public APIs, buffer-copy operations, batched dispatch, and baseline kernels have passed physical Joyeuse Adreno 618 validation with Mesa Turnip 26.1.6. P12 asynchronous submissions retain descriptor snapshots and referenced resources until GPU completion. P8 tiled matmul testing found 16x16 to be the leading variant across 256², 512², and 1024² workloads. The 16-wide tiled matmul selector now defaults to the register2x16 implementation as a temporary candidate; the original tiled-16 shader remains available for comparison. The final default decision awaits physical Adreno 618 validation of the register2x16 candidate and the repeatability benchmark campaign.
 
 ## Hardware device selection
 
@@ -223,6 +223,7 @@ The first kernels should be intentionally simple. Optimized variants must be sel
 
     Adreno-compute-engine/
     ├── CMakeLists.txt
+    ├── CMakePresets.json
     ├── README.md
     ├── include/ace/
     │   ├── version.hpp
@@ -230,26 +231,49 @@ The first kernels should be intentionally simple. Optimized variants must be sel
     │   ├── vulkan_context.hpp
     │   ├── buffer.hpp
     │   ├── compute_pipeline.hpp
+    │   ├── dispatch.hpp
+    │   ├── engine.hpp
     │   └── profiler.hpp
+    ├── internal/ace/
+    │   ├── numerical_check.hpp
+    │   └── test_status.hpp
     ├── src/
     │   ├── main.cpp
     │   ├── error.cpp
     │   ├── vulkan_context.cpp
     │   ├── buffer.cpp
     │   ├── compute_pipeline.cpp
+    │   ├── engine.cpp
     │   └── profiler.cpp
     ├── shaders/
     │   ├── vector_add.comp
     │   ├── copy.comp
     │   ├── reduction.comp
-    │   └── matmul_naive.comp
+    │   ├── matmul_naive.comp
+    │   ├── matmul_tiled.comp
+    │   ├── matmul_tiled_8.comp
+    │   ├── matmul_tiled_32.comp
+    │   ├── matmul_register2x16.comp
+    │   └── experiments/
+    │       └── matmul_unrolled_16.comp
     ├── tests/
     │   ├── buffer_roundtrip.cpp
     │   ├── vector_add.cpp
-    │   └── kernel_suite.cpp
+    │   ├── kernel_suite.cpp
+    │   ├── numerical_checks.cpp
+    │   ├── parallel_for_rows.cpp
+    │   └── public_api.cpp
     ├── benchmarks/
-    │   └── vector_add_bench.cpp
+    │   ├── vector_add_bench.cpp
+    │   ├── async_dispatch_bench.cpp
+    │   ├── kernel_bench.cpp
+    │   ├── parallel_for_rows.hpp
+    │   └── P8.md
+    ├── examples/
+    │   ├── vector_add.cpp
+    │   └── consumer/
     ├── scripts/
+    │   ├── ace-dev.sh
     │   └── collect-env.sh
     └── .github/workflows/
         └── cmake-build.yml
@@ -477,7 +501,7 @@ Do not assume that a larger tile, more dispatch rows, or a larger workgroup is a
 
 ## 9. Benchmark methodology
 
-The `ace-kernel-bench matmul-tiled-16` selector uses the register2x16 implementation as its temporary default. Use `matmul-tiled-16-baseline` (or the legacy `matmul-tiled` selector) to run the original 16x16 shader for comparison. This selection does not change the public ACE API. The register2x16 shader is built in standard configurations; `ACE_BUILD_OPT_EXPERIMENTS` continues to control separate exploratory variants such as loop unrolling. The existing benchmark data is not sufficient for a final default decision; paired repeatability measurements are still pending.
+The `ace-kernel-bench matmul-tiled-16` selector uses the register2x16 implementation as its temporary default. The printed `Kernel identity`, `Shader SPIR-V`, and `Selector note` lines state the resolved kernel, so raw output is never ambiguous about which shader ran. Use `matmul-tiled-16-baseline` (or the legacy `matmul-tiled` selector) to run the original 16x16 shader for comparison. This selection does not change the public ACE API. The register2x16 shader is built in standard configurations; `ACE_BUILD_OPT_EXPERIMENTS` continues to control separate exploratory variants such as loop unrolling. Physical Adreno 618 validation of the register2x16 candidate and the paired repeatability measurements are still pending; the existing benchmark data is not sufficient for a final default decision.
 
 Benchmark results are meaningful only when the workload and timing boundaries are documented.
 
@@ -652,6 +676,24 @@ The debug-utils messenger is enabled automatically when `VK_EXT_debug_utils` is 
 
 The utility does not create a surface or use a display. It excludes CPU/software Vulkan devices, prefers Adreno 618 when present, and prints the actual selected physical device.
 
+### 13.1 Physical Adreno 618 release gate
+
+A release is not verified by host CI alone. GitHub-hosted runners have no Adreno GPU and CI configures `ACE_ENABLE_GPU_TESTS=OFF`, so CI only proves that the code and shaders compile and that CPU-only tests pass. Physical validation must run on the Joyeuse Adreno 618 with Mesa Turnip and must be recorded as a release gate:
+
+    cmake -S . -B build/physical -G Ninja \
+      -DCMAKE_BUILD_TYPE=Debug \
+      -DACE_DEVELOPMENT_MODE=ON \
+      -DACE_VALIDATE_SPIRV=ON \
+      -DACE_ENABLE_GPU_TESTS=ON \
+      -DACE_REQUIRE_CANDIDATE_COVERAGE=ON
+    cmake --build build/physical --parallel 4
+    ctest --test-dir build/physical --output-on-failure
+
+- `ACE_ENABLE_GPU_TESTS=ON` registers the device, buffer, compute, public-API, and kernel-suite tests with CTest.
+- `ACE_REQUIRE_CANDIDATE_COVERAGE=ON` makes every scheduled register2x16 candidate shape mandatory; the suite fails if a candidate fails, skips, or does not run.
+- These tests must execute on real hardware. Do not report them as passing based on host CI, and do not treat a `ctest` run with `ACE_ENABLE_GPU_TESTS=OFF` as GPU coverage.
+- The release gate requires a passing kernel suite on Adreno 618, including the register2x16 candidate shapes, plus the recorded device and driver output.
+
 Before building or running on the target, verify that:
 
 - The Vulkan loader is installed.
@@ -751,11 +793,14 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P9 public API runtime smoke test on Joyeuse / Adreno 618 (confirmed passing).
 
 - [x] P10 synchronous GPU buffer-to-buffer copy API implemented and validated on Joyeuse; CI run #67 passed Development Debug and Production Release.
+- [x] P11 batched compute dispatch implemented and validated on the physical Joyeuse / Adreno 618; CI run #78 passed Development Debug and Production Release.
+- [x] P12 asynchronous submissions with retained descriptor snapshots and resource lifetimes validated on Joyeuse; the async benchmark reported 1.55x batch throughput over sequential dispatch for the tested workload.
+- [x] P16-A verification gate hardening: CPU CI now runs both `ace-parallel-for-rows` and `ace-numerical-check`; the benchmark header prints the resolved kernel identity; the physical Adreno 618 release gate is documented.
 - [ ] P13 public DeviceSummary capability fields and contract checks implemented; CI and physical Joyeuse runtime validation pending.
 
-**Current phase: P13 — public device capability reporting and API hardening.**
+**Current phase: P8/P13 closure and the P16-A verification gate.**
 
-P9 through P12 are implemented and have passed physical Joyeuse / Adreno 618 API validation. The P12 asynchronous benchmark measured a 1.55x batch-throughput improvement over sequential dispatch for the tested vector-add workload; this reflects submission/overlap behavior, not a 1.55x faster shader. P8 tile-size sweep results favor 16x16 over 8x8 and 32x32; larger 1536² and 1792² runs also passed the CPU-reference check. P13 exposes queried compute workgroup limits, invocation count, push-constant and storage-buffer limits, compute queue metadata, and timestamp-valid bits through DeviceSummary. CI validates compilation and package integration but does not execute physical-GPU tests.
+P9 through P12 are implemented and have passed physical Joyeuse / Adreno 618 API validation. The P12 asynchronous benchmark measured a 1.55x batch-throughput improvement over sequential dispatch for the tested vector-add workload; this reflects submission/overlap behavior, not a 1.55x faster shader. P8 tile-size sweep results favor 16x16 over 8x8 and 32x32; larger 1536² and 1792² runs also passed the CPU-reference check. P13 exposes queried compute workgroup limits, invocation count, push-constant and storage-buffer limits, compute queue metadata, and timestamp-valid bits through DeviceSummary. CI validates compilation and package integration; the Development Debug job also runs the CPU-only numerical and parallel-row tests. CI configures `ACE_ENABLE_GPU_TESTS=OFF` and does not execute physical-GPU tests.
 
 The P1–P7 baseline smoke tests and kernel correctness tests have target coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
 

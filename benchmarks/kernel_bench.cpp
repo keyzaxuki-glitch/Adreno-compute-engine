@@ -98,7 +98,7 @@ std::uint32_t parseU32(const char* raw, const std::string& option) {
 
 Config parseArgs(int argc, char** argv) {
     if (argc < 2) {
-        throw std::invalid_argument("Usage: ace-kernel-bench <copy|reduction|matmul|matmul-tiled-8|matmul-tiled-16|matmul-tiled-16-baseline|matmul-tiled-32> [options]");
+        throw std::invalid_argument("Usage: ace-kernel-bench <copy|reduction|matmul|matmul-tiled|matmul-tiled-8|matmul-tiled-16|matmul-tiled-16-baseline|matmul-register2x16|matmul-tiled-32> [options]");
     }
     Config c;
     c.kernel = argv[1];
@@ -112,7 +112,7 @@ Config parseArgs(int argc, char** argv) {
 #ifdef ACE_HAS_MATMUL_REGISTER2X16
         if (c.kernel != "matmul-register2x16")
 #endif
-        throw std::invalid_argument("Kernel must be copy, reduction, matmul, or a supported matmul-tiled variant");
+        throw std::invalid_argument("Kernel must be copy, reduction, matmul, or a supported matmul-tiled/register2x16 variant");
     }
     for (int i = 2; i < argc; ++i) {
         const std::string option(argv[i]);
@@ -301,13 +301,63 @@ void printStats(const char* label, std::vector<double> values) {
               << " min=" << values.front() << " max=" << values.back() << '\n';
 }
 
+struct MatmulSelection {
+    std::string shaderPath;
+    const char* variant;
+    std::uint32_t local;
+    std::uint32_t outputTileColumns;
+    std::uint64_t sharedBytesOverride;
+};
+
+// Single source of truth for selector-to-kernel identity. The header and the
+// dispatch path must never disagree about which shader is benchmarked.
+MatmulSelection selectMatmul(const std::string& kernel) {
+    if (kernel == "matmul-tiled-8") {
+        return {ACE_MATMUL_TILED_8_SPIRV_PATH, "tiled-8x8", 8U, 8U, 0U};
+    }
+    if (kernel == "matmul-tiled" || kernel == "matmul-tiled-16-baseline") {
+        return {ACE_MATMUL_TILED_SPIRV_PATH, "tiled-16x16", 16U, 16U, 0U};
+    }
+    if (kernel == "matmul-tiled-32") {
+        return {ACE_MATMUL_TILED_32_SPIRV_PATH, "tiled-32x32", 32U, 32U, 0U};
+    }
+#ifdef ACE_HAS_MATMUL_UNROLLED_16
+    if (kernel == "matmul-unrolled-16") {
+        return {ACE_MATMUL_UNROLLED_16_SPIRV_PATH, "tiled-16x16-unrolled",
+                16U, 16U, 0U};
+    }
+#endif
+#ifdef ACE_HAS_MATMUL_REGISTER2X16
+    if (kernel == "matmul-register2x16" || kernel == "matmul-tiled-16") {
+        return {ACE_MATMUL_REGISTER2X16_SPIRV_PATH, "tiled-16x32-register2",
+                16U, 32U, 3ULL * 16U * 16U * sizeof(float)};
+    }
+#endif
+    return {ACE_MATMUL_SPIRV_PATH, "naive-8x8", 8U, 8U, 0U};
+}
+
 void printHeader(const std::string& kernel, const ace::VulkanContext& context,
                  const ace::GpuProfiler& profiler, const Config& c) {
     std::cout << "ACE P8 kernel benchmark: " << kernel << '\n'
               << "Device: " << context.deviceInfo().properties.deviceName << '\n'
               << "Driver: " << context.deviceInfo().driverName << ' '
-              << context.deviceInfo().driverInfo << '\n'
-              << "Warm-up iterations: " << c.warmup << '\n'
+              << context.deviceInfo().driverInfo << '\n';
+    if (kernel != "copy" && kernel != "reduction") {
+        const MatmulSelection selection = selectMatmul(kernel);
+        std::cout << "Kernel identity: " << selection.variant << '\n'
+                  << "Shader SPIR-V: " << selection.shaderPath << '\n';
+        if (kernel == "matmul-tiled-16") {
+            std::cout
+                << "Selector note: matmul-tiled-16 resolves to "
+                   "matmul-register2x16 (temporary candidate default)\n"
+                << "Baseline selector: matmul-tiled-16-baseline runs the "
+                   "original tiled-16x16 kernel\n";
+        } else if (kernel == "matmul-tiled") {
+            std::cout << "Selector note: matmul-tiled is a legacy alias for "
+                         "matmul-tiled-16-baseline\n";
+        }
+    }
+    std::cout << "Warm-up iterations: " << c.warmup << '\n'
               << "Measured iterations: " << c.iterations << '\n'
               << "GPU timestamps: "
               << (profiler.gpuTimestampsAvailable() ? "available" : "unavailable") << '\n'
@@ -438,42 +488,12 @@ void runReduction(ace::VulkanContext& context, ace::GpuProfiler& profiler, const
 }
 
 void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Config& c) {
-    std::uint32_t local = 8U;
-    std::uint32_t outputTileColumns = 8U;
-    std::uint64_t sharedBytesOverride = 0U;
-    std::string shaderPath = ACE_MATMUL_SPIRV_PATH;
-    std::string variant = "naive-8x8";
-    if (c.kernel == "matmul-tiled-8") {
-        local = 8U;
-        outputTileColumns = 8U;
-        shaderPath = ACE_MATMUL_TILED_8_SPIRV_PATH;
-        variant = "tiled-8x8";
-    } else if (c.kernel == "matmul-tiled" || c.kernel == "matmul-tiled-16-baseline") {
-        local = 16U;
-        outputTileColumns = 16U;
-        shaderPath = ACE_MATMUL_TILED_SPIRV_PATH;
-        variant = "tiled-16x16";
-    } else if (c.kernel == "matmul-tiled-32") {
-        local = 32U;
-        outputTileColumns = 32U;
-        shaderPath = ACE_MATMUL_TILED_32_SPIRV_PATH;
-        variant = "tiled-32x32";
-#ifdef ACE_HAS_MATMUL_UNROLLED_16
-    } else if (c.kernel == "matmul-unrolled-16") {
-        local = 16U;
-        outputTileColumns = 16U;
-        shaderPath = ACE_MATMUL_UNROLLED_16_SPIRV_PATH;
-        variant = "tiled-16x16-unrolled";
-#endif
-#ifdef ACE_HAS_MATMUL_REGISTER2X16
-    } else if (c.kernel == "matmul-register2x16" || c.kernel == "matmul-tiled-16") {
-        local = 16U;
-        outputTileColumns = 32U;
-        sharedBytesOverride = 3ULL * 16U * 16U * sizeof(float);
-        shaderPath = ACE_MATMUL_REGISTER2X16_SPIRV_PATH;
-        variant = "tiled-16x32-register2";
-#endif
-    }
+    const MatmulSelection selection = selectMatmul(c.kernel);
+    const std::uint32_t local = selection.local;
+    const std::uint32_t outputTileColumns = selection.outputTileColumns;
+    const std::uint64_t sharedBytesOverride = selection.sharedBytesOverride;
+    const std::string& shaderPath = selection.shaderPath;
+    const std::string variant = selection.variant;
     const std::uint32_t m = c.rows, k = c.inner, n = c.columns;
     const std::uint32_t gx = groupsFor(n, outputTileColumns), gy = groupsFor(m, local);
     const bool tiled = variant.find("tiled-") == 0U;
@@ -614,7 +634,7 @@ int main(int argc, char** argv) {
                   << ": " << error.what() << '\n';
     } catch (const std::exception& error) {
         std::cerr << "Kernel benchmark failed: " << error.what() << '\n'
-                  << "Usage: ace-kernel-bench <copy|reduction|matmul|matmul-tiled-8|matmul-tiled-16|matmul-tiled-16-baseline|matmul-tiled-32> [options]\n"
+                  << "Usage: ace-kernel-bench <copy|reduction|matmul|matmul-tiled|matmul-tiled-8|matmul-tiled-16|matmul-tiled-16-baseline|matmul-register2x16|matmul-tiled-32> [options]\n"
                   << "  --elements N --rows N --inner N --columns N\n"
                   << "  --warmup N --iterations N --cpu-threads N\n";
     }
