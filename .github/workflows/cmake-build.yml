@@ -35,7 +35,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes cmake ninja-build libvulkan-dev glslang-tools spirv-tools
+          sudo apt-get install --yes cmake ninja-build libvulkan-dev glslang-tools spirv-tools libssl-dev
 
       - name: Configure
         run: >
@@ -54,7 +54,7 @@ jobs:
         if: matrix.name == 'Development Debug'
         run: >
           ctest --test-dir build --output-on-failure --no-tests=error
-          -R 'ace-parallel-for-rows|ace-numerical-check'
+          -R 'ace-parallel-for-rows|ace-numerical-check|ace-benchmark-stats|ace-benchmark-campaign|ace-build-identity'
 
       - name: Install ACE package
         run: cmake --install build --prefix "$RUNNER_TEMP/ace-install"

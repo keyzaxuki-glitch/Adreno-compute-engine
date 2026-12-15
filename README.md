@@ -109,6 +109,7 @@ The P1 build environment on the current Joyeuse target has been inspected. The r
 - CMake 4.2.3 and Ninja 1.9.
 - `vulkan-headers` and `vulkan-loader-dev`.
 - Runtime `vulkan-loader` and `mesa-vulkan-freedreno` (Mesa Turnip).
+- OpenSSL `libcrypto` development files (`libssl-dev` on Debian/Ubuntu, `openssl-dev` on Alpine). Benchmarks hash build inputs and artifacts with the OpenSSL EVP API.
 
 `glslangValidator` is required to compile the vector-add GLSL shader into Vulkan 1.1 SPIR-V during the build. `glslc` and SPIR-V Tools are optional. Vulkan validation layers were not detected in the target report and remain optional.
 
@@ -704,6 +705,16 @@ Before building or running on the target, verify that:
 - The application can access the relevant DRM device through the active system configuration.
 
 The first diagnostic executable should print device and driver information before any kernel benchmark is attempted.
+
+### Campaign thermal sensor coverage
+
+The benchmark campaign requires each of these thermal `type` names individually: `cpu0-thermal` through `cpu9-thermal`, `cpuss0-thermal`, `cpuss1-thermal`, `gpuss0-thermal`, `gpuss1-thermal`, `battery`, and `qcom_qg`. A missing, unreadable, invalid, or duplicate thermal-zone type aborts the campaign before or during measurement, including duplicate types that are not required but would otherwise be recorded. A single unknown, non-duplicate type does not affect required sensor coverage. CPU/GPU sensors retain the 65°C abort threshold; `battery` and `qcom_qg` retain the 60°C threshold. The campaign records readings for recognized sensors in its telemetry evidence.
+
+Campaign interruption and failure handling: SIGINT/SIGTERM/SIGHUP are handled in normal control flow; the campaign terminates the benchmark process group, tracks the direct child's running/reaped state, and attempts to retain partial logs/CSV evidence if telemetry callbacks or disk writes fail. A setup cleanup that cannot collect child status reports an explicitly unreaped child instead of covering the failure. Finalization validates headers and row content, retries missing rows without duplicating them, and treats each artifact independently. The original exception is the primary CLI error; cleanup and finalization diagnostics are printed separately. Reaping is an OS operation: if the kernel persistently returns a non-`EINTR` `waitpid` error, userspace cannot guarantee reaping and reports the child as unreaped rather than claiming success.
+
+Campaign build, provenance, device, and CV policy: the campaign executable itself requires a Release build with `ACE_DEVELOPMENT_MODE=OFF`; a Debug or Development binary exits before running any benchmark, and `ace-benchmark-campaign --build-info` prints the build type, mode, commit, and Release verdict. Every benchmark header must carry `Build mode`, `Build type`, `Commit`, `Device`, `Vendor ID`, `Device ID`, and `Device type`. The campaign rejects a missing, `unknown`, malformed, stale, or mismatched commit, a non-Production/Debug build, a software rasterizer, and any device that is not a hardware Qualcomm Adreno 618 (vendor `0x5143`, device `0x06010800`). Benchmark statistics print `cv` for humans and `cv_full` at full double precision for machine decisions; the campaign parses `cv_full`, rejects a `NOISE=HIGH` flag that disagrees with it, and keeps the 5% threshold. CSV `cv_percent` fields retain full precision; only the console display is rounded to two decimals.
+
+Build identity: compute builds capture the full Git HEAD at configure time, fail if HEAD has moved before or during the build, and fail to publish the manifest if any build input changes while the build runs. The input scope is `CMakeLists.txt`, `CMakePresets.json`, `cmake/`, `benchmarks/`, `include/`, `internal/`, `src/`, and `shaders/`; `tests/`, `docs/`, and `benchmarks/results/` are not inputs. Tracked dirty and deleted paths and relevant untracked files are recorded with their content hashes, so a dirty tree is recorded rather than rejected, while the revision itself is never guessed. `build/ace-build-identity.json` additionally records SHA-256 digests of both benchmark executables and every SPIR-V artifact, and is itself digest-protected. `ace-kernel-bench` and `ace-benchmark-campaign` verify the manifest, their own bytes, the peer executable, and the SPIR-V files at startup and refuse to run on a mismatch; `--build-info` prints the identity fields. A source tree without Git history cannot be configured.
 
 ## 14. Repository workflow and coding conventions
 

@@ -1,8 +1,11 @@
+#include "ace/benchmark_stats.hpp"
+#include "ace/build_identity.hpp"
 #include "ace/buffer.hpp"
 #include "ace/compute_pipeline.hpp"
 #include "ace/error.hpp"
 #include "ace/numerical_check.hpp"
 #include "ace/profiler.hpp"
+#include "ace/version.hpp"
 #include "parallel_for_rows.hpp"
 
 #include <algorithm>
@@ -11,10 +14,12 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -38,11 +43,23 @@
 #ifndef ACE_MATMUL_TILED_32_SPIRV_PATH
 #error ACE_MATMUL_TILED_32_SPIRV_PATH must be defined by CMake.
 #endif
+#ifndef ACE_BUILD_IDENTITY_FILE
+#define ACE_BUILD_IDENTITY_FILE ""
+#endif
+#ifndef ACE_CAMPAIGN_EXECUTABLE
+#define ACE_CAMPAIGN_EXECUTABLE ""
+#endif
+#ifndef ACE_SHADER_DIR
+#define ACE_SHADER_DIR ""
+#endif
 #ifdef ACE_MATMUL_UNROLLED_16_SPIRV_PATH
 #define ACE_HAS_MATMUL_UNROLLED_16 1
 #endif
 #ifdef ACE_MATMUL_REGISTER2X16_SPIRV_PATH
 #define ACE_HAS_MATMUL_REGISTER2X16 1
+#endif
+#ifndef ACE_BUILD_COMMIT
+#define ACE_BUILD_COMMIT "unknown"
 #endif
 
 namespace {
@@ -278,27 +295,48 @@ Samples benchmark(ace::GpuProfiler& profiler, const Config& config,
     return s;
 }
 
-double median(std::vector<double> values) {
-    if (values.empty()) return 0.0;
-    std::sort(values.begin(), values.end());
-    const std::size_t m = values.size() / 2U;
-    return values.size() % 2U == 0U
-        ? (values[m - 1U] + values[m]) * 0.5 : values[m];
-}
-
-void printStats(const char* label, std::vector<double> values) {
+void printStats(const char* label, const std::vector<double>& values) {
     if (values.empty()) {
         std::cout << label << ": unavailable\n";
         return;
     }
-    const double avg = std::accumulate(values.begin(), values.end(), 0.0) /
-                       static_cast<double>(values.size());
-    std::sort(values.begin(), values.end());
-    const std::size_t m = values.size() / 2U;
-    const double med = values.size() % 2U == 0U
-        ? (values[m - 1U] + values[m]) * 0.5 : values[m];
-    std::cout << label << " [us] avg=" << avg << " median=" << med
-              << " min=" << values.front() << " max=" << values.back() << '\n';
+    if (!ace::internal::allFinite(values)) {
+        std::cout << label << ": invalid samples (non-finite)\n";
+        return;
+    }
+    const auto savedFlags = std::cout.flags();
+    const auto savedPrecision = std::cout.precision();
+    const auto savedFill = std::cout.fill();
+    const auto bounds = std::minmax_element(values.begin(), values.end());
+    const bool cvValid = ace::internal::cvDefined(values);
+    const double cv = cvValid ? ace::internal::cvPercent(values) : 0.0;
+    const bool noisy = cvValid && ace::internal::noiseHigh(cv, values.size());
+    std::cout << label << " [us] avg=" << ace::internal::mean(values)
+              << " median=" << ace::internal::median(values)
+              << " min=" << *bounds.first << " max=" << *bounds.second
+              << " sd=" << ace::internal::sampleStdDev(values)
+              << " cv=";
+    if (cvValid) {
+        // cv is the human-readable value; cv_full is the machine-readable
+        // value used by the campaign, so two-decimal display rounding cannot
+        // change a noise decision.
+        std::cout << std::fixed << std::setprecision(2) << cv << '%'
+                  << " cv_full="
+                  << std::setprecision(std::numeric_limits<double>::max_digits10)
+                  << cv << '%';
+    } else {
+        std::cout << "N/A";
+    }
+    std::cout << std::setprecision(2)
+              << " p95=" << ace::internal::p95(values)
+              << " iqr=" << ace::internal::interquartileRange(values);
+    if (noisy) {
+        std::cout << " NOISE=HIGH";
+    }
+    std::cout << '\n';
+    std::cout.flags(savedFlags);
+    std::cout.precision(savedPrecision);
+    std::cout.fill(savedFill);
 }
 
 struct MatmulSelection {
@@ -336,16 +374,53 @@ MatmulSelection selectMatmul(const std::string& kernel) {
     return {ACE_MATMUL_SPIRV_PATH, "naive-8x8", 8U, 8U, 0U};
 }
 
+const char* deviceTypeLabel(const VkPhysicalDeviceType type) {
+    switch (type) {
+        case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return "Integrated GPU";
+        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return "Discrete GPU";
+        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return "Virtual GPU";
+        case VK_PHYSICAL_DEVICE_TYPE_CPU: return "CPU";
+        case VK_PHYSICAL_DEVICE_TYPE_OTHER: return "Other";
+        default: return "Unknown";
+    }
+}
+
+std::string formatHex(const std::uint32_t value, const int width) {
+    std::ostringstream out;
+    out << "0x" << std::hex << std::setw(width) << std::setfill('0') << value;
+    return out.str();
+}
+
 void printHeader(const std::string& kernel, const ace::VulkanContext& context,
-                 const ace::GpuProfiler& profiler, const Config& c) {
+                 const ace::GpuProfiler& profiler, const Config& c,
+                 const ace::internal::BuildIdentity& identity,
+                 const std::string& executableHash) {
+    const auto& properties = context.deviceInfo().properties;
     std::cout << "ACE P8 kernel benchmark: " << kernel << '\n'
-              << "Device: " << context.deviceInfo().properties.deviceName << '\n'
+              << "Build mode: " << ace::buildModeName() << '\n'
+              << "Build type: " << ace::buildTypeName() << '\n'
+              << "Commit: " << ACE_BUILD_COMMIT << '\n'
+              << "Source revision: " << identity.sourceRevision << '\n'
+              << "Source state SHA-256: " << identity.sourceStateSha256 << '\n'
+              << "Manifest SHA-256: " << identity.manifestSha256 << '\n'
+              << "Kernel benchmark executable SHA-256: " << executableHash << '\n'
+              << "Device: " << properties.deviceName << '\n'
+              << "Vendor ID: " << formatHex(properties.vendorID, 4) << '\n'
+              << "Device ID: " << formatHex(properties.deviceID, 8) << '\n'
+              << "Device type: " << deviceTypeLabel(properties.deviceType) << '\n'
               << "Driver: " << context.deviceInfo().driverName << ' '
               << context.deviceInfo().driverInfo << '\n';
     if (kernel != "copy" && kernel != "reduction") {
         const MatmulSelection selection = selectMatmul(kernel);
+        const std::string shaderName =
+            std::filesystem::path(selection.shaderPath).filename().string();
+        const auto shader = std::find_if(identity.shaders.begin(), identity.shaders.end(),
+            [&](const auto& item) { return item.name == shaderName; });
+        if (shader == identity.shaders.end())
+            throw std::runtime_error("Selected shader is missing from build identity: " + shaderName);
         std::cout << "Kernel identity: " << selection.variant << '\n'
-                  << "Shader SPIR-V: " << selection.shaderPath << '\n';
+                  << "Shader SPIR-V: " << selection.shaderPath << '\n'
+                  << "Shader SPIR-V SHA-256: " << shader->sha256 << '\n';
         if (kernel == "matmul-tiled-16") {
             std::cout
                 << "Selector note: matmul-tiled-16 resolves to "
@@ -387,7 +462,7 @@ void printSamples(const Samples& s) {
 }
 
 void printRate(const char* label, double bytes, const Samples& s) {
-    const double us = median(s.gpu);
+    const double us = ace::internal::median(s.gpu);
     if (us <= 0.0) return;
     const double gib = bytes / (us * 1.0e-6) / (1024.0 * 1024.0 * 1024.0);
     std::cout << label << " [GiB/s] (median GPU interval): "
@@ -610,7 +685,7 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
               << " measured_expected=" << c.iterations
               << " status=PASS abs_tol=1e-4 rel_tol=1e-4\n";
     printSamples(s);
-    const double gpuUs = median(s.gpu);
+    const double gpuUs = ace::internal::median(s.gpu);
     if (gpuUs > 0.0) {
         std::cout << "Effective throughput [GFLOP/s] (median GPU interval): "
                   << std::fixed << std::setprecision(3)
@@ -621,10 +696,21 @@ void runMatmul(ace::VulkanContext& context, ace::GpuProfiler& profiler, const Co
 
 int main(int argc, char** argv) {
     try {
+        const std::string executablePath =
+            ace::internal::currentExecutablePath(argc > 0 ? argv[0] : "");
+        const ace::internal::BuildIdentity identity =
+            ace::internal::readBuildIdentity(ACE_BUILD_IDENTITY_FILE);
+        ace::internal::verifyBuildIdentity(identity, ACE_BUILD_IDENTITY_FILE,
+            ACE_CAMPAIGN_EXECUTABLE, executablePath, ACE_SHADER_DIR);
+        const std::string executableHash = ace::internal::sha256File(executablePath);
+        if (ace::developmentMode) {
+            std::cerr << "WARNING: Debug benchmark results are not comparable "
+                         "to Release performance results.\n";
+        }
         const Config config = parseArgs(argc, argv);
         ace::VulkanContext context;
         ace::GpuProfiler profiler(context);
-        printHeader(config.kernel, context, profiler, config);
+        printHeader(config.kernel, context, profiler, config, identity, executableHash);
         if (config.kernel == "copy") runCopy(context, profiler, config);
         else if (config.kernel == "reduction") runReduction(context, profiler, config);
         else runMatmul(context, profiler, config);
