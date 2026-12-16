@@ -28,6 +28,13 @@ if(ACE_VALIDATE_SPIRV)
     find_program(SPIRV_VAL NAMES spirv-val REQUIRED)
 endif()
 
+# Benchmark provenance: carry the exact configured build type so a Debug build
+# can never claim Release/Production.
+set(ACE_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
+if(NOT ACE_BUILD_TYPE)
+    set(ACE_BUILD_TYPE "unknown")
+endif()
+
 if(ACE_ENABLE_GPU_TESTS AND
    (NOT ACE_BUILD_DEVICE_INFO OR NOT ACE_BUILD_BUFFER_TEST OR
     NOT ACE_BUILD_COMPUTE_TEST OR NOT ACE_BUILD_EXAMPLES))
@@ -70,6 +77,9 @@ target_compile_features(ace_core PUBLIC cxx_std_17)
 target_compile_definitions(ace_core PUBLIC
     ACE_DEVELOPMENT_MODE=$<BOOL:${ACE_DEVELOPMENT_MODE}>
 )
+target_compile_definitions(ace_core PRIVATE
+    ACE_BUILD_TYPE="${ACE_BUILD_TYPE}"
+)
 ace_apply_build_settings(ace_core)
 
 target_include_directories(ace_core
@@ -92,9 +102,43 @@ if(ACE_BUILD_BUFFER_TEST)
 endif()
 
 if(ACE_BUILD_COMPUTE_TEST)
+    find_package(Git REQUIRED)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse HEAD
+        OUTPUT_VARIABLE ACE_BUILD_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE ACE_BUILD_COMMIT_RESULT
+    )
+    string(LENGTH "${ACE_BUILD_COMMIT}" ACE_BUILD_COMMIT_LENGTH)
+    if(NOT ACE_BUILD_COMMIT_RESULT EQUAL 0 OR
+       NOT ACE_BUILD_COMMIT MATCHES "^[0-9a-fA-F]+$" OR
+       NOT ACE_BUILD_COMMIT_LENGTH EQUAL 40)
+        message(FATAL_ERROR "Cannot capture a verifiable full Git HEAD for ACE build identity")
+    endif()
     find_program(GLSLANG_VALIDATOR NAMES glslangValidator REQUIRED)
     set(ACE_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-
+    set(ACE_BUILD_IDENTITY_FILE "${CMAKE_CURRENT_BINARY_DIR}/ace-build-identity.json")
+    set(ACE_IDENTITY_STATE_FILE "${CMAKE_CURRENT_BINARY_DIR}/ace-identity-inputs.txt")
+    if(ACE_BUILD_OPT_EXPERIMENTS)
+        set(ACE_IDENTITY_SHADER_NAMES vector_add copy reduction matmul_naive
+            matmul_tiled_8 matmul_tiled matmul_tiled_32 matmul_register2x16
+            matmul_unrolled_16)
+    else()
+        set(ACE_IDENTITY_SHADER_NAMES vector_add copy reduction matmul_naive
+            matmul_tiled_8 matmul_tiled matmul_tiled_32 matmul_register2x16)
+    endif()
+    set(ACE_IDENTITY_COMMON
+        -DACE_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DACE_EXPECTED_REVISION=${ACE_BUILD_COMMIT}
+        -DACE_STATE_FILE=${ACE_IDENTITY_STATE_FILE}
+        -DGIT_EXECUTABLE=${GIT_EXECUTABLE})
+    # cmake parses -D options after -P as script arguments, so -P stays last.
+    add_custom_target(ace-identity-preflight
+        COMMAND ${CMAKE_COMMAND} -DACE_MODE=snapshot ${ACE_IDENTITY_COMMON}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ACEIdentity.cmake
+        VERBATIM)
     function(ace_compile_shader shader_name)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader_name}.comp")
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/experiments/${shader_name}.comp")
@@ -142,6 +186,7 @@ if(ACE_BUILD_COMPUTE_TEST)
         ace_compile_shader(matmul_unrolled_16)
     endif()
     add_custom_target(ace-shaders DEPENDS ${ACE_SHADER_OUTPUTS})
+    add_dependencies(ace-shaders ace-identity-preflight)
 
     add_executable(ace-vector-add-test tests/vector_add.cpp)
     add_dependencies(ace-vector-add-test ace-shaders)
@@ -154,6 +199,9 @@ if(ACE_BUILD_COMPUTE_TEST)
     add_executable(ace-vector-add-bench benchmarks/vector_add_bench.cpp)
     add_dependencies(ace-vector-add-bench ace-shaders)
     target_link_libraries(ace-vector-add-bench PRIVATE ace_core)
+    target_include_directories(ace-vector-add-bench PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/internal"
+    )
     target_compile_definitions(ace-vector-add-bench PRIVATE
         ACE_VECTOR_ADD_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/vector_add.spv"
     )
@@ -194,6 +242,56 @@ if(ACE_BUILD_COMPUTE_TEST)
     )
     ace_apply_build_settings(ace-numerical-check-test)
 
+    add_executable(ace-benchmark-stats-test tests/benchmark_stats.cpp)
+    target_include_directories(ace-benchmark-stats-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/internal"
+    )
+    ace_apply_build_settings(ace-benchmark-stats-test)
+
+    add_executable(ace-benchmark-campaign-test tests/benchmark_campaign.cpp)
+    target_include_directories(ace-benchmark-campaign-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/internal"
+    )
+    target_compile_definitions(ace-benchmark-campaign-test PRIVATE
+        ACE_DEVELOPMENT_MODE=$<BOOL:${ACE_DEVELOPMENT_MODE}>
+        ACE_BUILD_COMMIT="${ACE_BUILD_COMMIT}"
+        ACE_BUILD_TYPE="${ACE_BUILD_TYPE}"
+    )
+    ace_apply_build_settings(ace-benchmark-campaign-test)
+
+    add_executable(ace-benchmark-campaign benchmarks/benchmark_campaign.cpp)
+    target_include_directories(ace-benchmark-campaign PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/internal"
+    )
+    target_compile_definitions(ace-benchmark-campaign PRIVATE
+        ACE_DEVELOPMENT_MODE=$<BOOL:${ACE_DEVELOPMENT_MODE}>
+        ACE_BUILD_COMMIT="${ACE_BUILD_COMMIT}"
+        ACE_BUILD_TYPE="${ACE_BUILD_TYPE}"
+        ACE_BUILD_IDENTITY_FILE="${ACE_BUILD_IDENTITY_FILE}"
+        ACE_KERNEL_BENCH_EXECUTABLE="$<TARGET_FILE:ace-kernel-bench>"
+        ACE_SHADER_DIR="${ACE_SHADER_OUTPUT_DIR}"
+    )
+    target_sources(ace-benchmark-campaign PRIVATE internal/ace/build_identity.cpp)
+    target_link_libraries(ace-benchmark-campaign PRIVATE OpenSSL::Crypto)
+    ace_apply_build_settings(ace-benchmark-campaign)
+
+    # Test driver exercises campaign process/error paths with fake benchmarks;
+    # identity enforcement itself is tested against the production binary.
+    add_executable(ace-benchmark-campaign-test-driver benchmarks/benchmark_campaign.cpp)
+    target_include_directories(ace-benchmark-campaign-test-driver PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/internal"
+    )
+    target_compile_definitions(ace-benchmark-campaign-test-driver PRIVATE
+        ACE_TEST_IDENTITY_BYPASS=1
+        ACE_DEVELOPMENT_MODE=$<BOOL:${ACE_DEVELOPMENT_MODE}>
+        ACE_BUILD_COMMIT="${ACE_BUILD_COMMIT}"
+        ACE_BUILD_TYPE="${ACE_BUILD_TYPE}"
+    )
+    ace_apply_build_settings(ace-benchmark-campaign-test-driver)
+
     enable_testing()
     add_test(
         NAME ace-parallel-for-rows
@@ -203,14 +301,46 @@ if(ACE_BUILD_COMPUTE_TEST)
         NAME ace-numerical-check
         COMMAND $<TARGET_FILE:ace-numerical-check-test>
     )
+    add_test(
+        NAME ace-benchmark-stats
+        COMMAND $<TARGET_FILE:ace-benchmark-stats-test>
+    )
+    add_test(
+        NAME ace-benchmark-campaign
+        COMMAND $<TARGET_FILE:ace-benchmark-campaign-test>
+                $<TARGET_FILE:ace-benchmark-campaign-test-driver>
+                $<TARGET_FILE:ace-benchmark-campaign>
+    )
+    set_tests_properties(ace-benchmark-campaign PROPERTIES TIMEOUT 300)
+
+    add_executable(ace-build-identity-test tests/build_identity.cpp
+        internal/ace/build_identity.cpp)
+    target_include_directories(ace-build-identity-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/internal")
+    target_link_libraries(ace-build-identity-test PRIVATE OpenSSL::Crypto)
+    ace_apply_build_settings(ace-build-identity-test)
+    add_test(NAME ace-build-identity COMMAND $<TARGET_FILE:ace-build-identity-test>)
+    add_test(NAME ace-build-identity-cmake
+        COMMAND "${CMAKE_COMMAND}"
+            -DACE_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -DACE_IDENTITY_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/cmake/ACEIdentity.cmake
+            -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+            -DCMAKE_COMMAND=${CMAKE_COMMAND}
+            -DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/identity-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build_identity_cmake_test.cmake)
 
     add_executable(ace-kernel-bench benchmarks/kernel_bench.cpp)
     add_dependencies(ace-kernel-bench ace-shaders)
-    target_link_libraries(ace-kernel-bench PRIVATE ace_core Threads::Threads)
+    target_link_libraries(ace-kernel-bench PRIVATE ace_core Threads::Threads OpenSSL::Crypto)
     target_include_directories(ace-kernel-bench PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/internal"
     )
     target_compile_definitions(ace-kernel-bench PRIVATE
+        ACE_BUILD_COMMIT="${ACE_BUILD_COMMIT}"
+        ACE_BUILD_TYPE="${ACE_BUILD_TYPE}"
+        ACE_BUILD_IDENTITY_FILE="${ACE_BUILD_IDENTITY_FILE}"
+        ACE_CAMPAIGN_EXECUTABLE="$<TARGET_FILE:ace-benchmark-campaign>"
+        ACE_SHADER_DIR="${ACE_SHADER_OUTPUT_DIR}"
         ACE_COPY_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/copy.spv"
         ACE_REDUCTION_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/reduction.spv"
         ACE_MATMUL_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_naive.spv"
@@ -218,6 +348,7 @@ if(ACE_BUILD_COMPUTE_TEST)
         ACE_MATMUL_TILED_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled.spv"
         ACE_MATMUL_TILED_32_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_tiled_32.spv"
     )
+    target_sources(ace-kernel-bench PRIVATE internal/ace/build_identity.cpp)
     target_compile_definitions(ace-kernel-bench PRIVATE
         ACE_MATMUL_REGISTER2X16_SPIRV_PATH="${ACE_SHADER_OUTPUT_DIR}/matmul_register2x16.spv"
     )
@@ -253,6 +384,32 @@ if(ACE_BUILD_COMPUTE_TEST)
         )
         ace_apply_build_settings(ace-vector-add-example)
     endif()
+endif()
+
+# The identity preflight is an always-run prerequisite, including up-to-date
+# targets. Finalization rechecks source inputs and publishes artifact hashes.
+if(ACE_BUILD_COMPUTE_TEST)
+    add_dependencies(ace-benchmark-campaign ace-identity-preflight)
+    add_dependencies(ace-benchmark-campaign-test-driver ace-identity-preflight)
+    add_dependencies(ace-kernel-bench ace-identity-preflight)
+    add_custom_target(ace-build-identity ALL
+        COMMAND ${CMAKE_COMMAND} -DACE_MODE=manifest ${ACE_IDENTITY_COMMON}
+            -DACE_MANIFEST=${ACE_BUILD_IDENTITY_FILE}
+            -DACE_CAMPAIGN=$<TARGET_FILE:ace-benchmark-campaign>
+            -DACE_KERNEL_BENCH=$<TARGET_FILE:ace-kernel-bench>
+            -DACE_SHADER_DIR=${ACE_SHADER_OUTPUT_DIR}
+            "-DACE_SHADER_NAMES=${ACE_IDENTITY_SHADER_NAMES}"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ACEIdentity.cmake
+        DEPENDS ace-benchmark-campaign ace-kernel-bench ace-shaders
+        VERBATIM)
+    # The generated sidecar must satisfy the same parser and digest rules the
+    # benchmarks apply at run time.
+    add_test(NAME ace-build-identity-manifest
+        COMMAND $<TARGET_FILE:ace-build-identity-test>
+                --manifest ${ACE_BUILD_IDENTITY_FILE}
+                $<TARGET_FILE:ace-benchmark-campaign>
+                $<TARGET_FILE:ace-kernel-bench>
+                ${ACE_SHADER_OUTPUT_DIR})
 endif()
 
 if(ACE_ENABLE_GPU_TESTS)
@@ -299,8 +456,12 @@ if(ACE_BUILD_COMPUTE_TEST)
                     ace-kernel-bench ace-public-api-test
                     ace-async-dispatch-bench
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(TARGETS ace-benchmark-campaign
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES ${ACE_SHADER_OUTPUTS}
             DESTINATION ${CMAKE_INSTALL_DATADIR}/ace/shaders)
+    install(FILES "${ACE_BUILD_IDENTITY_FILE}"
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/ace)
     if(ACE_BUILD_EXAMPLES)
         install(TARGETS ace-vector-add-example
                 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

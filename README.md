@@ -2,9 +2,9 @@
 
 **A Vulkan Compute library for Linux systems using Qualcomm Adreno GPUs.**
 
-> **Project status: P1–P7 and P9–P12 validated; P8 register2x16 temporary default, repeatability benchmark pending — v0.1.0**
+> **Project status: P1–P7 and P9–P12 validated; P8 register2x16 temporary default, physical validation and repeatability benchmark pending — v0.1.0**
 >
-> The synchronous and asynchronous public APIs, buffer-copy operations, batched dispatch, and baseline kernels have passed physical Joyeuse Adreno 618 validation with Mesa Turnip 26.1.6. P12 asynchronous submissions retain descriptor snapshots and referenced resources until GPU completion. P8 tiled matmul testing found 16x16 to be the leading variant across 256², 512², and 1024² workloads. The 16-wide tiled matmul selector now defaults to the register2x16 implementation as a temporary candidate; the original tiled-16 shader remains available for comparison. The final default decision awaits the repeatability benchmark campaign.
+> The synchronous and asynchronous public APIs, buffer-copy operations, batched dispatch, and baseline kernels have passed physical Joyeuse Adreno 618 validation with Mesa Turnip 26.1.6. P12 asynchronous submissions retain descriptor snapshots and referenced resources until GPU completion. P8 tiled matmul testing found 16x16 to be the leading variant across 256², 512², and 1024² workloads. The 16-wide tiled matmul selector now defaults to the register2x16 implementation as a temporary candidate; the original tiled-16 shader remains available for comparison. The final default decision awaits physical Adreno 618 validation of the register2x16 candidate and the repeatability benchmark campaign.
 
 ## Hardware device selection
 
@@ -109,6 +109,7 @@ The P1 build environment on the current Joyeuse target has been inspected. The r
 - CMake 4.2.3 and Ninja 1.9.
 - `vulkan-headers` and `vulkan-loader-dev`.
 - Runtime `vulkan-loader` and `mesa-vulkan-freedreno` (Mesa Turnip).
+- OpenSSL `libcrypto` development files (`libssl-dev` on Debian/Ubuntu, `openssl-dev` on Alpine). Benchmarks hash build inputs and artifacts with the OpenSSL EVP API.
 
 `glslangValidator` is required to compile the vector-add GLSL shader into Vulkan 1.1 SPIR-V during the build. `glslc` and SPIR-V Tools are optional. Vulkan validation layers were not detected in the target report and remain optional.
 
@@ -223,6 +224,7 @@ The first kernels should be intentionally simple. Optimized variants must be sel
 
     Adreno-compute-engine/
     ├── CMakeLists.txt
+    ├── CMakePresets.json
     ├── README.md
     ├── include/ace/
     │   ├── version.hpp
@@ -230,26 +232,49 @@ The first kernels should be intentionally simple. Optimized variants must be sel
     │   ├── vulkan_context.hpp
     │   ├── buffer.hpp
     │   ├── compute_pipeline.hpp
+    │   ├── dispatch.hpp
+    │   ├── engine.hpp
     │   └── profiler.hpp
+    ├── internal/ace/
+    │   ├── numerical_check.hpp
+    │   └── test_status.hpp
     ├── src/
     │   ├── main.cpp
     │   ├── error.cpp
     │   ├── vulkan_context.cpp
     │   ├── buffer.cpp
     │   ├── compute_pipeline.cpp
+    │   ├── engine.cpp
     │   └── profiler.cpp
     ├── shaders/
     │   ├── vector_add.comp
     │   ├── copy.comp
     │   ├── reduction.comp
-    │   └── matmul_naive.comp
+    │   ├── matmul_naive.comp
+    │   ├── matmul_tiled.comp
+    │   ├── matmul_tiled_8.comp
+    │   ├── matmul_tiled_32.comp
+    │   ├── matmul_register2x16.comp
+    │   └── experiments/
+    │       └── matmul_unrolled_16.comp
     ├── tests/
     │   ├── buffer_roundtrip.cpp
     │   ├── vector_add.cpp
-    │   └── kernel_suite.cpp
+    │   ├── kernel_suite.cpp
+    │   ├── numerical_checks.cpp
+    │   ├── parallel_for_rows.cpp
+    │   └── public_api.cpp
     ├── benchmarks/
-    │   └── vector_add_bench.cpp
+    │   ├── vector_add_bench.cpp
+    │   ├── async_dispatch_bench.cpp
+    │   ├── kernel_bench.cpp
+    │   ├── parallel_for_rows.hpp
+    │   └── P8.md
+    ├── examples/
+    │   ├── vector_add.cpp
+    │   └── consumer/
     ├── scripts/
+    │   ├── ace-dev.sh
     │   └── collect-env.sh
     └── .github/workflows/
         └── cmake-build.yml
@@ -477,7 +502,7 @@ Do not assume that a larger tile, more dispatch rows, or a larger workgroup is a
 
 ## 9. Benchmark methodology
 
-The `ace-kernel-bench matmul-tiled-16` selector uses the register2x16 implementation as its temporary default. Use `matmul-tiled-16-baseline` (or the legacy `matmul-tiled` selector) to run the original 16x16 shader for comparison. This selection does not change the public ACE API. The register2x16 shader is built in standard configurations; `ACE_BUILD_OPT_EXPERIMENTS` continues to control separate exploratory variants such as loop unrolling. The existing benchmark data is not sufficient for a final default decision; paired repeatability measurements are still pending.
+The `ace-kernel-bench matmul-tiled-16` selector uses the register2x16 implementation as its temporary default. The printed `Kernel identity`, `Shader SPIR-V`, and `Selector note` lines state the resolved kernel, so raw output is never ambiguous about which shader ran. Use `matmul-tiled-16-baseline` (or the legacy `matmul-tiled` selector) to run the original 16x16 shader for comparison. This selection does not change the public ACE API. The register2x16 shader is built in standard configurations; `ACE_BUILD_OPT_EXPERIMENTS` continues to control separate exploratory variants such as loop unrolling. Physical Adreno 618 validation of the register2x16 candidate and the paired repeatability measurements are still pending; the existing benchmark data is not sufficient for a final default decision.
 
 Benchmark results are meaningful only when the workload and timing boundaries are documented.
 
@@ -652,6 +677,24 @@ The debug-utils messenger is enabled automatically when `VK_EXT_debug_utils` is 
 
 The utility does not create a surface or use a display. It excludes CPU/software Vulkan devices, prefers Adreno 618 when present, and prints the actual selected physical device.
 
+### 13.1 Physical Adreno 618 release gate
+
+A release is not verified by host CI alone. GitHub-hosted runners have no Adreno GPU and CI configures `ACE_ENABLE_GPU_TESTS=OFF`, so CI only proves that the code and shaders compile and that CPU-only tests pass. Physical validation must run on the Joyeuse Adreno 618 with Mesa Turnip and must be recorded as a release gate:
+
+    cmake -S . -B build/physical -G Ninja \
+      -DCMAKE_BUILD_TYPE=Debug \
+      -DACE_DEVELOPMENT_MODE=ON \
+      -DACE_VALIDATE_SPIRV=ON \
+      -DACE_ENABLE_GPU_TESTS=ON \
+      -DACE_REQUIRE_CANDIDATE_COVERAGE=ON
+    cmake --build build/physical --parallel 4
+    ctest --test-dir build/physical --output-on-failure
+
+- `ACE_ENABLE_GPU_TESTS=ON` registers the device, buffer, compute, public-API, and kernel-suite tests with CTest.
+- `ACE_REQUIRE_CANDIDATE_COVERAGE=ON` makes every scheduled register2x16 candidate shape mandatory; the suite fails if a candidate fails, skips, or does not run.
+- These tests must execute on real hardware. Do not report them as passing based on host CI, and do not treat a `ctest` run with `ACE_ENABLE_GPU_TESTS=OFF` as GPU coverage.
+- The release gate requires a passing kernel suite on Adreno 618, including the register2x16 candidate shapes, plus the recorded device and driver output.
+
 Before building or running on the target, verify that:
 
 - The Vulkan loader is installed.
@@ -662,6 +705,18 @@ Before building or running on the target, verify that:
 - The application can access the relevant DRM device through the active system configuration.
 
 The first diagnostic executable should print device and driver information before any kernel benchmark is attempted.
+
+### Campaign thermal sensor coverage
+
+The benchmark campaign requires each of these thermal `type` names individually: `cpu0-thermal` through `cpu9-thermal`, `cpuss0-thermal`, `cpuss1-thermal`, `gpuss0-thermal`, `gpuss1-thermal`, `battery`, and `qcom_qg`. A missing, unreadable, invalid, or duplicate thermal-zone type aborts the campaign before or during measurement, including duplicate types that are not required but would otherwise be recorded. A single unknown, non-duplicate type does not affect required sensor coverage. CPU/GPU sensors retain the 65°C abort threshold; `battery` and `qcom_qg` retain the 60°C threshold. The campaign records readings for recognized sensors in its telemetry evidence.
+
+Campaign interruption and failure handling: SIGINT/SIGTERM/SIGHUP are handled in normal control flow; the campaign terminates the benchmark process group, tracks the direct child's running/reaped state, and attempts to retain partial logs/CSV evidence if telemetry callbacks or disk writes fail. A setup cleanup that cannot collect child status reports an explicitly unreaped child instead of covering the failure. Finalization validates headers and row content, retries missing rows without duplicating them, and treats each artifact independently. The original exception is the primary CLI error; cleanup and finalization diagnostics are printed separately. Reaping is an OS operation: if the kernel persistently returns a non-`EINTR` `waitpid` error, userspace cannot guarantee reaping and reports the child as unreaped rather than claiming success.
+
+Campaign wall-clock timeout (BUG-07): each benchmark process attempt has a 300 s default wall-clock limit, configurable with `--timeout-sec N` (positive integer; `0`, negative, and non-numeric values are rejected). The monitor checks `steady_clock` between bounded output reads: at most 1 MiB or 50 ms of child output per iteration, so a continuously writing child cannot starve the deadline check. On expiry the campaign sends SIGTERM, waits 100 ms, then SIGKILLs the benchmark process group, reaps the direct child with `waitpid(WNOHANG)` for at most 5 s, and drains the pipe for at most 2 s after the child exits. A child that is observed to exit at the deadline poll is treated as completed, not timed out. If the child output pipe cannot be made non-blocking, the attempt is terminated and reported as a failure instead of falling through to a potentially blocking read. Retained child output is capped at 16 MiB per attempt; excess bytes are still drained and discarded, and the log receives `[OUTPUT TRUNCATED after 16777216 bytes]`. Timeouts are recorded as exit status 143, `retry_reason`, the console `TIMEOUT:` line, and a `WALL-CLOCK TIMEOUT` raw-log marker; `ECHILD` or an unreapable child is reported as unreaped, never as success. A cleanup failure is reported separately on stderr and in the raw log (`CLEANUP ERROR:`); it does not replace the timeout, interrupt, or thermal exit status, nor the retry reason. Limits remain: `vkWaitForFences` uses `UINT64_MAX` and only the process deadline contains a GPU/driver hang; telemetry sysfs reads and CSV appends run on the monitoring thread, so a blocking sysfs or filesystem call can delay the deadline indefinitely; a descendant that escapes the process group (`setsid`) survives SIGKILL; post-run finalization writes are outside the per-process timeout. No global campaign budget is added.
+
+Campaign build, provenance, device, and CV policy: the campaign executable itself requires a Release build with `ACE_DEVELOPMENT_MODE=OFF`; a Debug or Development binary exits before running any benchmark, and `ace-benchmark-campaign --build-info` prints the build type, mode, commit, and Release verdict. Every benchmark header must carry `Build mode`, `Build type`, `Commit`, `Device`, `Vendor ID`, `Device ID`, and `Device type`. The campaign rejects a missing, `unknown`, malformed, stale, or mismatched commit, a non-Production/Debug build, a software rasterizer, and any device that is not a hardware Qualcomm Adreno 618 (vendor `0x5143`, device `0x06010800`). Benchmark statistics print `cv` for humans and `cv_full` at full double precision for machine decisions; the campaign parses `cv_full`, rejects a `NOISE=HIGH` flag that disagrees with it, and keeps the 5% threshold. CSV `cv_percent` fields retain full precision; only the console display is rounded to two decimals.
+
+Build identity: compute builds capture the full Git HEAD at configure time, fail if HEAD has moved before or during the build, and fail to publish the manifest if any build input changes while the build runs. The input scope is `CMakeLists.txt`, `CMakePresets.json`, `cmake/`, `benchmarks/`, `include/`, `internal/`, `src/`, and `shaders/`; `tests/`, `docs/`, and `benchmarks/results/` are not inputs. Tracked dirty and deleted paths and relevant untracked files are recorded with their content hashes, so a dirty tree is recorded rather than rejected, while the revision itself is never guessed. `build/ace-build-identity.json` additionally records SHA-256 digests of both benchmark executables and every SPIR-V artifact, and is itself digest-protected. `ace-kernel-bench` and `ace-benchmark-campaign` verify the manifest, their own bytes, the peer executable, and the SPIR-V files at startup and refuse to run on a mismatch; `--build-info` prints the identity fields. A source tree without Git history cannot be configured.
 
 ## 14. Repository workflow and coding conventions
 
@@ -751,11 +806,14 @@ Only after these requirements pass should ACE expand into optimized matrix multi
 - [x] P9 public API runtime smoke test on Joyeuse / Adreno 618 (confirmed passing).
 
 - [x] P10 synchronous GPU buffer-to-buffer copy API implemented and validated on Joyeuse; CI run #67 passed Development Debug and Production Release.
+- [x] P11 batched compute dispatch implemented and validated on the physical Joyeuse / Adreno 618; CI run #78 passed Development Debug and Production Release.
+- [x] P12 asynchronous submissions with retained descriptor snapshots and resource lifetimes validated on Joyeuse; the async benchmark reported 1.55x batch throughput over sequential dispatch for the tested workload.
+- [x] P16-A verification gate hardening: CPU CI now runs both `ace-parallel-for-rows` and `ace-numerical-check`; the benchmark header prints the resolved kernel identity; the physical Adreno 618 release gate is documented.
 - [ ] P13 public DeviceSummary capability fields and contract checks implemented; CI and physical Joyeuse runtime validation pending.
 
-**Current phase: P13 — public device capability reporting and API hardening.**
+**Current phase: P8/P13 closure and the P16-A verification gate.**
 
-P9 through P12 are implemented and have passed physical Joyeuse / Adreno 618 API validation. The P12 asynchronous benchmark measured a 1.55x batch-throughput improvement over sequential dispatch for the tested vector-add workload; this reflects submission/overlap behavior, not a 1.55x faster shader. P8 tile-size sweep results favor 16x16 over 8x8 and 32x32; larger 1536² and 1792² runs also passed the CPU-reference check. P13 exposes queried compute workgroup limits, invocation count, push-constant and storage-buffer limits, compute queue metadata, and timestamp-valid bits through DeviceSummary. CI validates compilation and package integration but does not execute physical-GPU tests.
+P9 through P12 are implemented and have passed physical Joyeuse / Adreno 618 API validation. The P12 asynchronous benchmark measured a 1.55x batch-throughput improvement over sequential dispatch for the tested vector-add workload; this reflects submission/overlap behavior, not a 1.55x faster shader. P8 tile-size sweep results favor 16x16 over 8x8 and 32x32; larger 1536² and 1792² runs also passed the CPU-reference check. P13 exposes queried compute workgroup limits, invocation count, push-constant and storage-buffer limits, compute queue metadata, and timestamp-valid bits through DeviceSummary. CI validates compilation and package integration; the Development Debug job also runs the CPU-only numerical and parallel-row tests. CI configures `ACE_ENABLE_GPU_TESTS=OFF` and does not execute physical-GPU tests.
 
 The P1–P7 baseline smoke tests and kernel correctness tests have target coverage on the Joyeuse Adreno 618. The P4 vector-add test exercises 10,003 elements with 64 invocations per workgroup, 157 workgroups, device-local storage buffers, staging transfers, and three exact CPU-reference-validated dispatch/readback rounds. P6 adds a two-query Vulkan timestamp interval around a caller-recorded command sequence, converts timestamp deltas using the device timestamp period, masks wraparound using the queue family's timestamp-valid bits, and reports CPU record/submit/fence-wait/query-retrieval time separately. If the queue does not expose timestamps, the profiler falls back to CPU timing and explicitly reports GPU timestamps as unavailable. The benchmark reports upload, GPU command interval, CPU submit/wait, readback, and end-to-end scopes with warm-up and measured iterations. CI compilation and Joyeuse runtime validation are tracked separately.
 

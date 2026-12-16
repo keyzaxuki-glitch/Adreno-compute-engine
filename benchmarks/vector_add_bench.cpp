@@ -1,3 +1,4 @@
+#include "ace/benchmark_stats.hpp"
 #include "ace/buffer.hpp"
 #include "ace/compute_pipeline.hpp"
 #include "ace/error.hpp"
@@ -10,7 +11,6 @@
 #include <iomanip>
 #include <iterator>
 #include <iostream>
-#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -28,27 +28,37 @@ double elapsedMicroseconds(const Clock::time_point start,
     return std::chrono::duration<double, std::micro>(end - start).count();
 }
 
-void printStats(const std::string& label, std::vector<double> values) {
+void printStats(const std::string& label, const std::vector<double>& values) {
     if (values.empty()) {
         std::cout << label << ": unavailable\n";
         return;
     }
+    if (!ace::internal::allFinite(values)) {
+        std::cout << label << ": invalid samples (non-finite)\n";
+        return;
+    }
 
-    const double average =
-        std::accumulate(values.begin(), values.end(), 0.0) /
-        static_cast<double>(values.size());
-    std::sort(values.begin(), values.end());
-
-    const std::size_t middle = values.size() / 2U;
-    const double median = values.size() % 2U == 0U
-        ? (values[middle - 1U] + values[middle]) * 0.5
-        : values[middle];
-
+    const auto bounds = std::minmax_element(values.begin(), values.end());
+    const bool cvValid = ace::internal::cvDefined(values);
+    const double cv = cvValid ? ace::internal::cvPercent(values) : 0.0;
     std::cout << label << " [us]"
-              << " avg=" << average
-              << " median=" << median
-              << " min=" << values.front()
-              << " max=" << values.back() << '\n';
+              << " avg=" << ace::internal::mean(values)
+              << " median=" << ace::internal::median(values)
+              << " min=" << *bounds.first
+              << " max=" << *bounds.second
+              << " sd=" << ace::internal::sampleStdDev(values)
+              << " cv=";
+    if (cvValid) {
+        std::cout << cv << '%';
+    } else {
+        std::cout << "N/A";
+    }
+    std::cout << " p95=" << ace::internal::p95(values)
+              << " iqr=" << ace::internal::interquartileRange(values);
+    if (cvValid && ace::internal::noiseHigh(cv, values.size())) {
+        std::cout << " NOISE=HIGH";
+    }
+    std::cout << '\n';
 }
 
 } // namespace
