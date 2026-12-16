@@ -20,6 +20,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <chrono>
 #include <ctime>
@@ -43,6 +44,14 @@ struct CampaignSyscallHooks {
     std::function<int(pid_t, int)> kill = [](pid_t pid, int signal) {
         return ::kill(pid, signal);
     };
+    std::function<ssize_t(int, void*, std::size_t)> read =
+        [](int descriptor, void* buffer, std::size_t size) {
+            return ::read(descriptor, buffer, size);
+        };
+    std::function<int(int, int, int)> fcntl =
+        [](int descriptor, int command, int argument) {
+            return ::fcntl(descriptor, command, argument);
+        };
 };
 
 inline CampaignSyscallHooks& campaignSyscallHooks() {
@@ -73,6 +82,18 @@ inline constexpr int kCampaignDefaultWarmup = 3;
 inline constexpr int kCampaignDefaultIterations = 20;
 inline constexpr double kCampaignThermalLimitCelsius = 65.0;
 inline constexpr double kCampaignBatteryLimitCelsius = 60.0;
+
+inline constexpr int kCampaignDefaultTimeoutSeconds = 300;
+inline constexpr int kCampaignReapTimeoutMs = 5000;
+inline constexpr int kCampaignDrainTimeoutMs = 2000;
+inline constexpr int kCampaignPollCapMs = 1000;
+inline constexpr std::size_t kCampaignDrainMaxBytesPerIteration = 1024U * 1024U;
+inline constexpr int kCampaignDrainMaxTimePerIterationMs = 50;
+// One attempt may retain at most 16 MiB of child output. Further bytes are
+// still drained so the child cannot block on a full pipe, then discarded.
+inline constexpr std::size_t kCampaignMaxOutputBytes = 16U * 1024U * 1024U;
+inline constexpr const char* kCampaignOutputTruncatedMarker =
+    "\n[OUTPUT TRUNCATED after 16777216 bytes]\n";
 
 // Signal handlers only set this flag. Child termination, wait/reap, and
 // evidence finalization happen in normal control flow.
@@ -746,7 +767,13 @@ private:
 template <typename SampleCallback>
 inline MonitoredCommandResult runMonitoredCampaignCommand(
     const std::string& command, SampleCallback&& sampleCallback,
-    int sampleIntervalMilliseconds = 250, int timeoutSeconds = 0) {
+    int sampleIntervalMilliseconds = 250,
+    int timeoutSeconds = kCampaignDefaultTimeoutSeconds) {
+    if (timeoutSeconds <= 0)
+        throw std::invalid_argument("timeoutSeconds must be positive");
+    if (sampleIntervalMilliseconds <= 0)
+        throw std::invalid_argument("sampleIntervalMilliseconds must be positive");
+
     MonitoredCommandResult result;
     int outputPipe[2];
     if (campaignSyscallHooks().pipe(outputPipe) != 0) return result;
@@ -771,51 +798,42 @@ inline MonitoredCommandResult runMonitoredCampaignCommand(
         const pid_t group = campaignSyscallHooks().getpgid(child);
         processGroupEstablished = group == child;
     }
-    if (!processGroupEstablished) {
-        MonitoredCommandResult partial;
-        std::string cleanupError;
-        if (campaignSyscallHooks().kill(child, SIGKILL) != 0 && errno != ESRCH)
-            cleanupError = "SIGKILL failed: " + std::string(std::strerror(errno));
-        partial.childRunning = true;
-        int failedStatus = 0;
-        for (;;) {
-            const pid_t waited = campaignSyscallHooks().waitpid(child, &failedStatus, 0);
-            if (waited == child) {
-                partial.childRunning = false;
-                partial.childReaped = true;
-                break;
-            }
-            if (waited == -1 && errno == EINTR) continue;
-            if (waited == -1 && errno == ECHILD) {
-                partial.childRunning = false;
-                partial.childReaped = false;
-                cleanupError += std::string(cleanupError.empty() ? "" : "; ") +
-                    "waitpid returned ECHILD before status was collected";
-                break;
-            }
-            // Non-EINTR wait errors leave the direct child in an explicitly
-            // unreaped state instead of silently claiming it was collected.
-            cleanupError += std::string(cleanupError.empty() ? "" : "; ") +
-                "waitpid failed: " + std::string(std::strerror(errno));
-            break;
-        }
-        partial.cleanupError = cleanupError;
-        ::close(outputPipe[0]);
-        ::close(outputPipe[1]);
-        throw MonitoredCommandException(
-            std::move(partial),
-            std::make_exception_ptr(std::runtime_error(
-                "could not establish benchmark process group")),
-            cleanupError);
-    }
-    ::close(outputPipe[1]);
-    const int flags = ::fcntl(outputPipe[0], F_GETFL, 0);
-    ::fcntl(outputPipe[0], F_SETFL, flags | O_NONBLOCK);
+
     bool childDone = false;
     bool pipeDone = false;
     bool statusCollected = false;
+    bool childDoneAtSet = false;
+    bool terminationAttempted = false;
+    bool outputTruncated = false;
     int childStatus = 0;
+    std::size_t storedOutputBytes = 0;
+    std::chrono::steady_clock::time_point childDoneAt;
     const auto started = std::chrono::steady_clock::now();
+
+    auto appendCleanup = [&](const std::string& text) noexcept {
+        try {
+            if (text.empty()) return;
+            if (!result.cleanupError.empty()) result.cleanupError += "; ";
+            result.cleanupError += text;
+        } catch (...) {
+        }
+    };
+    auto appendOutput = [&](const char* data, const std::size_t count) noexcept {
+        try {
+            if (outputTruncated) return;
+            const std::size_t remaining = storedOutputBytes < kCampaignMaxOutputBytes
+                ? kCampaignMaxOutputBytes - storedOutputBytes : 0U;
+            const std::size_t keep = std::min(count, remaining);
+            if (keep > 0) result.output.append(data, keep);
+            storedOutputBytes += keep;
+            if (keep < count) {
+                outputTruncated = true;
+                result.output.append(kCampaignOutputTruncatedMarker);
+            }
+        } catch (...) {
+            outputTruncated = true;
+        }
+    };
     auto signalChild = [&](const int signal) noexcept {
         bool sent = false;
         if (processGroupEstablished) {
@@ -826,137 +844,252 @@ inline MonitoredCommandResult runMonitoredCampaignCommand(
         if (!sent && campaignSyscallHooks().kill(child, signal) != 0 && errno != ESRCH) return false;
         return true;
     };
-    auto reapChild = [&](const bool blocking) noexcept {
+    auto noteChildDone = [&]() {
+        childDone = true;
+        if (!childDoneAtSet) {
+            childDoneAt = std::chrono::steady_clock::now();
+            childDoneAtSet = true;
+        }
+    };
+    auto reapChildBounded = [&]() noexcept {
+        if (result.childReaped) return true;
+        const auto reapDeadline = std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(kCampaignReapTimeoutMs);
         for (;;) {
-            const pid_t waited = campaignSyscallHooks().waitpid(child, &childStatus, blocking ? 0 : WNOHANG);
+            const pid_t waited =
+                campaignSyscallHooks().waitpid(child, &childStatus, WNOHANG);
             if (waited == child) {
-                childDone = true;
+                noteChildDone();
                 statusCollected = true;
                 result.childRunning = false;
                 result.childReaped = true;
                 return true;
             }
             if (waited == -1 && errno == ECHILD) {
-                result.cleanupError = "waitpid returned ECHILD before child status was collected";
+                noteChildDone();
+                result.childRunning = false;
+                result.childReaped = false;
+                appendCleanup("waitpid returned ECHILD before child status was collected");
                 return false;
             }
-            if (waited == 0) return false;
+            if (waited == -1 && errno != EINTR) {
+                appendCleanup("waitpid failed: " + std::string(std::strerror(errno)));
+                return false;
+            }
+            if (std::chrono::steady_clock::now() >= reapDeadline) {
+                appendCleanup("child not reaped within 5000 ms after SIGKILL");
+                return false;
+            }
+            ::usleep(50000);
+        }
+    };
+    auto drainOutput = [&]() {
+        std::size_t drained = 0;
+        const auto drainStart = std::chrono::steady_clock::now();
+        for (;;) {
+            if (drained >= kCampaignDrainMaxBytesPerIteration) break;
+            if (std::chrono::steady_clock::now() - drainStart >=
+                std::chrono::milliseconds(kCampaignDrainMaxTimePerIterationMs)) break;
+            char buffer[4096];
+            const ssize_t count = campaignSyscallHooks().read(
+                outputPipe[0], buffer, sizeof(buffer));
+            if (count > 0) {
+                appendOutput(buffer, static_cast<std::size_t>(count));
+                drained += static_cast<std::size_t>(count);
+                continue;
+            }
+            if (count == 0) {
+                pipeDone = true;
+                break;
+            }
             if (errno == EINTR) continue;
-            return false;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            appendCleanup("read failed: " + std::string(std::strerror(errno)));
+            pipeDone = true;
+            break;
+        }
+    };
+    auto pollChild = [&]() {
+        if (childDone) return;
+        const pid_t waited =
+            campaignSyscallHooks().waitpid(child, &childStatus, WNOHANG);
+        if (waited == child) {
+            noteChildDone();
+            statusCollected = true;
+            result.childRunning = false;
+            result.childReaped = true;
+        } else if (waited == 0) {
+            return;
+        } else if (waited == -1 && errno == ECHILD) {
+            noteChildDone();
+            result.childRunning = false;
+            result.childReaped = false;
+            appendCleanup("waitpid returned ECHILD before child status was collected");
+        } else if (waited == -1 && errno != EINTR) {
+            appendCleanup("waitpid failed: " +
+                          std::string(std::strerror(errno)));
+            throw std::runtime_error("waitpid failed: " +
+                                     std::string(std::strerror(errno)));
         }
     };
     result.childRunning = true;
-    auto terminateChild = [&]() noexcept {
+    auto terminateChild = [&]() noexcept -> std::string {
         if (result.childReaped) return std::string{};
         const bool termFailed = !signalChild(SIGTERM);
         ::usleep(100000);
-        // The group leader may exit while a descendant ignores SIGTERM.
+        // A descendant or a TERM-ignoring child may survive SIGTERM.
         const bool killFailed = !signalChild(SIGKILL);
-        bool reapFailed = false;
-        if (!reapChild(true)) {
-            reapFailed = true;
-            int status = 0;
-            for (;;) {
-                const pid_t waited = ::waitpid(child, &status, 0);
-                if (waited == child || (waited == -1 && errno == ECHILD)) {
-                    childDone = true;
-                    result.childRunning = false;
-                    result.childReaped = true;
-                    break;
-                }
-                if (waited == -1 && errno == EINTR) continue;
-                break;
-            }
-        }
+        const bool reaped = reapChildBounded();
         std::string errors;
         try {
             if (termFailed) errors = "SIGTERM failed";
             if (killFailed) errors += (errors.empty() ? "" : "; ") + std::string("SIGKILL failed");
-            if (reapFailed) errors += (errors.empty() ? "" : "; ") + std::string("waitpid failed after SIGKILL");
+            if (!reaped) errors += (errors.empty() ? "" : "; ") + std::string("waitpid failed after SIGKILL");
             if (!processGroupEstablished) errors += (errors.empty() ? "" : "; ") + std::string("process-group unavailable, only direct child targeted");
-        } catch (...) { return std::string("cleanup diagnostics allocation failed"); }
+        } catch (...) {
+            return std::string("cleanup diagnostics allocation failed");
+        }
         return errors;
     };
+
+    if (!processGroupEstablished) {
+        std::string cleanup;
+        if (campaignSyscallHooks().kill(child, SIGKILL) != 0 && errno != ESRCH)
+            cleanup = "SIGKILL failed: " + std::string(std::strerror(errno));
+        reapChildBounded();
+        appendCleanup(cleanup);
+        ::close(outputPipe[0]);
+        ::close(outputPipe[1]);
+        const std::string cleanupError = result.cleanupError;
+        throw MonitoredCommandException(
+            std::move(result),
+            std::make_exception_ptr(std::runtime_error(
+                "could not establish benchmark process group")),
+            cleanupError);
+    }
+    ::close(outputPipe[1]);
+    const int flags =
+        campaignSyscallHooks().fcntl(outputPipe[0], F_GETFL, 0);
+    const bool nonBlocking = flags >= 0 &&
+        campaignSyscallHooks().fcntl(
+            outputPipe[0], F_SETFL, flags | O_NONBLOCK) == 0;
+    if (!nonBlocking) {
+        const int nonBlockingError = errno;
+        const std::string cleanup = terminateChild();
+        appendCleanup(cleanup);
+        ::close(outputPipe[0]);
+        const std::string reason =
+            "could not set the child output pipe non-blocking: " +
+            std::string(std::strerror(nonBlockingError));
+        appendCleanup(reason);
+        const std::string cleanupError = result.cleanupError;
+        throw MonitoredCommandException(
+            std::move(result),
+            std::make_exception_ptr(std::runtime_error(reason)),
+            cleanupError);
+    }
+    auto boundedSleep = [&]() noexcept {
+        long long sleepMilliseconds =
+            std::min<long long>(sampleIntervalMilliseconds, kCampaignPollCapMs);
+        if (!childDone) {
+            const auto deadline = started + std::chrono::seconds(timeoutSeconds);
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (remaining < sleepMilliseconds) sleepMilliseconds = remaining;
+        } else if (childDoneAtSet) {
+            const auto drainEnd =
+                childDoneAt + std::chrono::milliseconds(kCampaignDrainTimeoutMs);
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                drainEnd - std::chrono::steady_clock::now()).count();
+            if (remaining < sleepMilliseconds) sleepMilliseconds = remaining;
+        }
+        if (sleepMilliseconds < 1) sleepMilliseconds = 1;
+        ::usleep(static_cast<useconds_t>(sleepMilliseconds) * 1000U);
+    };
+
     try {
         while (!childDone || !pipeDone) {
-            if (!childDone && !result.thermalAbort &&
-                !result.interrupted && !result.timedOut) {
+            // Drain first, but only a bounded slice, so a flooding child cannot
+            // starve the waitpid/deadline/interrupt checks below.
+            drainOutput();
+            pollChild();
+            if (childDone && !childDoneAtSet) {
+                childDoneAt = std::chrono::steady_clock::now();
+                childDoneAtSet = true;
+            }
+            if (!childDone && !terminationAttempted) {
+                bool abort = false;
                 if (campaignInterrupted()) {
                     result.interrupted = true;
                     result.abortReason = "interrupted by signal";
-                    result.cleanupError = terminateChild();
-                } else if (timeoutSeconds > 0 &&
-                           std::chrono::steady_clock::now() - started >=
-                               std::chrono::seconds(timeoutSeconds)) {
+                    abort = true;
+                } else if (std::chrono::steady_clock::now() - started >=
+                           std::chrono::seconds(timeoutSeconds)) {
                     result.timedOut = true;
-                    result.abortReason = "wall-clock timeout";
-                    result.cleanupError = terminateChild();
+                    result.abortReason = "wall-clock timeout after " +
+                        std::to_string(timeoutSeconds) + " s";
+                    try {
+                        result.output.append("\nWALL-CLOCK TIMEOUT after " +
+                                             std::to_string(timeoutSeconds) + " s\n");
+                    } catch (...) {
+                    }
+                    abort = true;
                 } else {
                     TelemetrySample sample = sampleCallback("during");
                     if (sample.thermalAbort) {
                         result.thermalAbort = true;
                         result.abortReason = sample.abortReason;
-                        result.cleanupError = terminateChild();
+                        abort = true;
                     }
                 }
-            }
-            char buffer[4096];
-            ssize_t count = 0;
-            while ((count = ::read(outputPipe[0], buffer, sizeof(buffer))) > 0) {
-                result.output.append(buffer, static_cast<std::size_t>(count));
-            }
-            if (count == 0) pipeDone = true;
-            if (!childDone) {
-                const pid_t waited = campaignSyscallHooks().waitpid(child, &childStatus, WNOHANG);
-        if (waited == child) {
-            childDone = true;
-            statusCollected = true;
-            result.childRunning = false;
-            result.childReaped = true;
-        } else if (waited == -1 && errno == ECHILD) {
-            childDone = true;
-            result.childRunning = false;
-            result.childReaped = false;
-            result.cleanupError = "waitpid returned ECHILD before child status was collected";
-                } else if (waited == -1 && errno != EINTR) {
-                    throw std::runtime_error("waitpid failed: " + std::string(std::strerror(errno)));
+                if (abort) {
+                    terminationAttempted = true;
+                    const std::string cleanup = terminateChild();
+                    appendCleanup(cleanup);
+                    if (!result.childReaped) {
+                        // Unkillable child: stop monitoring and report it
+                        // instead of polling forever.
+                        childDone = true;
+                        break;
+                    }
+                    if (!childDoneAtSet) {
+                        childDoneAt = std::chrono::steady_clock::now();
+                        childDoneAtSet = true;
+                    }
+                    continue;
                 }
             }
-            if (!childDone) ::usleep(sampleIntervalMilliseconds * 1000U);
-            if (childDone && !pipeDone && count < 0 && errno != EAGAIN &&
-                errno != EWOULDBLOCK) {
-                pipeDone = true;
+            if (childDone && !pipeDone && childDoneAtSet &&
+                std::chrono::steady_clock::now() >=
+                    childDoneAt + std::chrono::milliseconds(kCampaignDrainTimeoutMs)) {
+                appendCleanup(
+                    "output pipe still open after child exit (descendant holds stdout)");
+                break;
             }
+            if (childDone && pipeDone) break;
+            boundedSleep();
         }
     } catch (...) {
         const std::exception_ptr original = std::current_exception();
-        const std::string priorCleanup = result.cleanupError;
-        result.cleanupError = terminateChild();
-        if (!priorCleanup.empty()) {
-            try {
-                result.cleanupError = priorCleanup +
-                    (result.cleanupError.empty() ? "" : "; ") + result.cleanupError;
-            } catch (...) {
-                result.cleanupError = "multiple cleanup failures";
-            }
-        }
-        if (!childDone && !reapChild(true) && result.cleanupError.empty())
-            result.cleanupError = "direct child could not be reaped";
-        char remaining[4096];
-        ssize_t count = 0;
-        while ((count = ::read(outputPipe[0], remaining, sizeof(remaining))) > 0) {
-            try { result.output.append(remaining, static_cast<std::size_t>(count)); }
-            catch (...) { if (result.cleanupError.empty()) result.cleanupError = "could not retain partial child output"; break; }
+        const std::string cleanup = terminateChild();
+        appendCleanup(cleanup);
+        childDone = true;
+        const auto drainDeadline = std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(kCampaignDrainTimeoutMs);
+        while (!pipeDone && std::chrono::steady_clock::now() < drainDeadline) {
+            drainOutput();
+            if (!pipeDone) ::usleep(1000);
         }
         ::close(outputPipe[0]);
         const std::string cleanupError = result.cleanupError;
         throw MonitoredCommandException(std::move(result), original, cleanupError);
     }
     if (::close(outputPipe[0]) != 0)
-        result.cleanupError = "closing child output pipe failed";
-    if (!childDone && !reapChild(true))
-        throw std::runtime_error("waitpid failed while reaping benchmark child");
-    result.exitStatus = statusCollected && WIFEXITED(childStatus) ? WEXITSTATUS(childStatus) : -1;
+        appendCleanup("closing child output pipe failed");
+    // The loop only exits after the child reached a terminal wait state, so no
+    // post-loop reap (which could block) is needed.
+    result.exitStatus =
+        statusCollected && WIFEXITED(childStatus) ? WEXITSTATUS(childStatus) : -1;
     if (result.thermalAbort || result.interrupted || result.timedOut) {
         result.exitStatus = 128 + SIGTERM;
     }

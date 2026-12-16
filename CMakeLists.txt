@@ -311,6 +311,7 @@ if(ACE_BUILD_COMPUTE_TEST)
                 $<TARGET_FILE:ace-benchmark-campaign-test-driver>
                 $<TARGET_FILE:ace-benchmark-campaign>
     )
+    set_tests_properties(ace-benchmark-campaign PROPERTIES TIMEOUT 300)
 
     add_executable(ace-build-identity-test tests/build_identity.cpp
         internal/ace/build_identity.cpp)

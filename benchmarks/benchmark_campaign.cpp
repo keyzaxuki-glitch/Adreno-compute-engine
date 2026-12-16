@@ -46,6 +46,7 @@ struct Options {
     int sampleIntervalMilliseconds = 250;
     int maxAttempts = 3;
     int cooldownSeconds = 60;
+    int timeoutSeconds = ace::internal::kCampaignDefaultTimeoutSeconds;
     std::string sysfsRoot = "/sys";
 };
 
@@ -61,6 +62,7 @@ void printUsage() {
         << "  --variant-b NAME   B selector (default matmul-tiled-16-baseline)\n"
         << "  --sysfs-root DIR   sysfs root (default /sys)\n"
         << "  --sample-ms N      telemetry interval in ms (default 250)\n"
+        << "  --timeout-sec N    wall-clock limit per benchmark process attempt (default 300)\n"
         << "  --max-attempts N   total attempts per run (default 3)\n"
         << "  --cooldown-sec N   monitored cooldown before noisy retry (default 60)\n"
         << "  --build-info       print this campaign build identity and exit\n";
@@ -156,6 +158,9 @@ Options parseArgs(int argc, char** argv) {
         else if (option == "--sysfs-root") options.sysfsRoot = value;
         else if (option == "--sample-ms") {
             options.sampleIntervalMilliseconds = parsePositiveInt(value, option);
+        }
+        else if (option == "--timeout-sec") {
+            options.timeoutSeconds = parsePositiveInt(value, option);
         }
         else if (option == "--max-attempts") options.maxAttempts = parsePositiveInt(value, option);
         else if (option == "--cooldown-sec") options.cooldownSeconds = parseNonNegativeInt(value, option);
@@ -459,7 +464,8 @@ int main(int argc, char** argv) {
                                     run.shape, attempt);
                                 appendTelemetry(sample);
                                 return sample;
-                            }, options.sampleIntervalMilliseconds);
+                            }, options.sampleIntervalMilliseconds,
+                            options.timeoutSeconds);
                     } catch (const ace::internal::MonitoredCommandException& error) {
                         result = error.partial();
                         cleanupError = error.cleanupError();
@@ -494,8 +500,14 @@ int main(int argc, char** argv) {
                     cleanupError = result.cleanupError;
                     failed = true;
                 }
-                if (!cleanupError.empty()) record.exitStatus = 1;
-                if (!result.thermalAbort) {
+                // A cleanup failure is a separate diagnostic; it must not
+                // overwrite the exit status of an abort (timeout 143,
+                // interrupt 143, thermal 125).
+                if (!cleanupError.empty() && !result.timedOut &&
+                    !result.interrupted && !result.thermalAbort)
+                    record.exitStatus = 1;
+                if (!result.thermalAbort && !result.timedOut &&
+                    !result.interrupted) {
                     record.parse = ace::internal::parseBenchmarkOutput(
                         result.output, ACE_BUILD_COMMIT, expectedManifestSha256);
                     record.parsed = record.parse.valid;
@@ -524,9 +536,19 @@ int main(int argc, char** argv) {
                     std::cout << "NOISE=HIGH CV=" << std::fixed << std::setprecision(2)
                               << record.parse.cvPercent << "%; cooling "
                               << options.cooldownSeconds << " s before attempt "
-                              << (attempt + 1) << '\n';
-                    for (int second = 0; second < options.cooldownSeconds; ++second) {
-                        ::sleep(1);
+                              << (attempt + 1) << '\n' << std::flush;
+                    for (int slice = 0;
+                         slice < options.cooldownSeconds * 20; ++slice) {
+                        ::usleep(50000);
+                        if (ace::internal::campaignInterrupted()) {
+                            result.interrupted = true;
+                            result.abortReason = "interrupted during cooldown";
+                            record.retryReason = result.abortReason;
+                            record.finalAttempt = true;
+                            failed = true;
+                            break;
+                        }
+                        if (slice % 20 != 19) continue;
                         ace::internal::TelemetrySample cooling;
                         try {
                             if (std::getenv("ACE_CAMPAIGN_FAIL_TELEMETRY_READ_COOLDOWN") != nullptr)
@@ -576,9 +598,15 @@ int main(int argc, char** argv) {
                     record.finalAttempt = true;
                     record.retryReason = "retry stopped: thermal guard or benchmark failure";
                 }
+                if (result.interrupted) {
+                    record.finalAttempt = true;
+                    record.retryReason = result.abortReason;
+                }
                 const std::string raw = result.output +
                     (record.retryReason.empty() ? std::string{} :
-                     "\nATTEMPT STATUS: " + record.retryReason + "\n");
+                     "\nATTEMPT STATUS: " + record.retryReason + "\n") +
+                    (cleanupError.empty() ? std::string{} :
+                     "\nCLEANUP ERROR: " + cleanupError + "\n");
                 try { writeFile(rawDirectory / rawLogName(run, attempt), raw, "RAW"); }
                 catch (...) { if (!deferredException) deferredException = std::current_exception(); }
                 evidence.rawPaths.push_back(rawDirectory / rawLogName(run, attempt));
@@ -594,6 +622,10 @@ int main(int argc, char** argv) {
                         record.retryReason.rfind("unsafe start-temperature drift:", 0) == 0;
                     std::cout << (unsafeDrift ? "SAFETY ABORT: " : "THERMAL ABORT: ")
                               << record.retryReason << '\n';
+                } else if (result.timedOut) {
+                    std::cout << "TIMEOUT: " << record.retryReason << '\n';
+                } else if (result.interrupted) {
+                    std::cout << "INTERRUPTED: " << record.retryReason << '\n';
                 } else if (!record.parsed || record.exitStatus != 0) {
                     std::cout << "FAILED (" << record.retryReason << ")\n";
                 } else if (!record.noisy()) {

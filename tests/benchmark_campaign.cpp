@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -145,6 +146,95 @@ std::vector<std::string> splitCsv(const std::string& line) {
     }
     return fields;
 }
+
+std::size_t csvColumn(const std::vector<std::string>& header,
+                      const std::string& name) {
+    const auto it = std::find(header.begin(), header.end(), name);
+    if (it == header.end())
+        throw std::runtime_error("missing CSV header: " + name);
+    return static_cast<std::size_t>(it - header.begin());
+}
+
+pid_t readPidFile(const fs::path& path) {
+    std::ifstream input(path);
+    pid_t pid = -1;
+    input >> pid;
+    return input ? pid : -1;
+}
+
+struct ProcIdentity {
+    long session = -1;
+    long startTime = -1;
+    char state = '?';
+    bool valid = false;
+};
+
+ProcIdentity readProcIdentity(const pid_t pid) {
+    ProcIdentity identity;
+    std::ifstream input("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(input, line)) return identity;
+    const std::size_t close = line.rfind(')');
+    if (close == std::string::npos) return identity;
+    std::istringstream fields(line.substr(close + 2));
+    long ppid = 0;
+    long pgrp = 0;
+    long session = 0;
+    char state = '?';
+    fields >> state >> ppid >> pgrp >> session;
+    if (!fields) return identity;
+    long value = 0;
+    for (int field = 7; field <= 21; ++field) fields >> value;
+    long startTime = 0;
+    fields >> startTime;
+    if (!fields) return identity;
+    identity.state = state;
+    identity.session = session;
+    identity.startTime = startTime;
+    identity.valid = true;
+    return identity;
+}
+
+bool pidTerminated(const pid_t pid) {
+    if (::kill(pid, 0) != 0 && errno == ESRCH) return true;
+    const ProcIdentity identity = readProcIdentity(pid);
+    return identity.valid && identity.state == 'Z';
+}
+
+// Kills a PID-file descendant that is not this process's child. The identity
+// check keeps PID reuse from turning cleanup into a signal to an unrelated
+// process; the descendant is never waitpid()ed.
+class DescendantGuard {
+public:
+    explicit DescendantGuard(fs::path pidFile) : pidFile_(std::move(pidFile)) {}
+    ~DescendantGuard() { terminate(); }
+
+    bool terminate() {
+        if (terminated_) return terminatedGone_;
+        terminated_ = true;
+        const pid_t pid = readPidFile(pidFile_);
+        if (pid <= 0) return false;
+        const ProcIdentity identity = readProcIdentity(pid);
+        if (!identity.valid || identity.session != pid) {
+            terminatedGone_ = !identity.valid;
+            return terminatedGone_;
+        }
+        ::kill(pid, SIGKILL);
+        for (int attempt = 0; attempt < 500; ++attempt) {
+            if (pidTerminated(pid)) {
+                terminatedGone_ = true;
+                return true;
+            }
+            ::usleep(10000);
+        }
+        return false;
+    }
+
+private:
+    fs::path pidFile_;
+    bool terminated_ = false;
+    bool terminatedGone_ = false;
+};
 
 fs::path makeTempDir(const std::string& name) {
     const fs::path directory = fs::temp_directory_path() /
@@ -1198,6 +1288,321 @@ void testCallbackExceptionCleanup() {
     require(caught, "callback exception must propagate with cleanup metadata");
 }
 
+void testMonitoredTimeout() {
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = ace::internal::runMonitoredCampaignCommand(
+        "printf partial; sleep 30",
+        [](const std::string&) { return ace::internal::TelemetrySample{}; },
+        10, 1);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    require(elapsed <= 4000, "basic timeout must return within 4 s");
+    require(result.timedOut && !result.interrupted && !result.thermalAbort,
+            "elapsed wall-clock limit must report a timeout");
+    require(result.abortReason == "wall-clock timeout after 1 s",
+            "timeout reason must carry the configured limit");
+    require(result.exitStatus == 143, "timeout must map to exit status 143");
+    require(result.childReaped && !result.childRunning,
+            "timed-out child must be reaped");
+    require(result.output.find("partial") != std::string::npos,
+            "output collected before the timeout must be retained");
+    require(result.output.find("WALL-CLOCK TIMEOUT after 1 s") !=
+                std::string::npos,
+            "timeout marker must be retained in the raw output");
+}
+
+void testMonitoredDescendantDrain() {
+    const fs::path base = makeTempDir("ace-monitor-descendant");
+    const fs::path pidFile = base / "descendant.pid";
+    const fs::path readyFile = base / "ready";
+    const fs::path script = writeFakeBench(
+        base, "descendant.sh",
+        "setsid sh -c 'sleep 300' &\n"
+        "echo $! > " + ace::internal::shellQuote(pidFile.string()) + "\n"
+        "echo ready > " + ace::internal::shellQuote(readyFile.string()) + "\n"
+        "echo started\nexit 0\n");
+    DescendantGuard guard(pidFile);
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = ace::internal::runMonitoredCampaignCommand(
+        ace::internal::shellQuote(script.string()),
+        [](const std::string&) { return ace::internal::TelemetrySample{}; },
+        10, 1);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    require(elapsed <= 5000, "descendant-held pipe must not block past the drain cap");
+    require(fs::exists(readyFile), "descendant fixture must start");
+    require(result.output.find("started") != std::string::npos,
+            "output from the exited child must be retained");
+    require(result.cleanupError.find("output pipe") != std::string::npos,
+            "descendant holding stdout must be reported as a closed drain");
+    require(!result.timedOut, "a child that exits before the deadline is not a timeout");
+    const pid_t descendant = readPidFile(pidFile);
+    require(descendant > 0, "descendant pid must be recorded");
+    const ProcIdentity identity = readProcIdentity(descendant);
+    require(identity.valid && identity.session == descendant,
+            "recorded pid must still be the setsid session leader");
+    std::string cmdline =
+        readFile("/proc/" + std::to_string(descendant) + "/cmdline");
+    std::replace(cmdline.begin(), cmdline.end(), '\0', ' ');
+    require(cmdline.find("sleep 300") != std::string::npos,
+            "pid identity must be confirmed by cmdline before cleanup");
+    require(guard.terminate(), "descendant must be terminated");
+    require(pidTerminated(descendant), "no descendant may leak after the test");
+}
+
+void testMonitoredReapBounded() {
+    auto& hooks = ace::internal::campaignSyscallHooks();
+    const auto savedWait = hooks.waitpid;
+    const auto savedKill = hooks.kill;
+    pid_t captured = -1;
+    bool stable = true;
+    hooks.waitpid = [&](pid_t pid, int*, int) {
+        if (captured < 0) captured = pid;
+        else if (pid != captured) stable = false;
+        return static_cast<pid_t>(0);
+    };
+    hooks.kill = [](pid_t pid, int signal) { return ::kill(pid, signal); };
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = ace::internal::runMonitoredCampaignCommand(
+        "sleep 30",
+        [](const std::string&) { return ace::internal::TelemetrySample{}; },
+        10, 1);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    hooks.waitpid = savedWait;
+    hooks.kill = savedKill;
+    if (captured > 0) {
+        ::kill(captured, SIGKILL);
+        int status = 0;
+        while (::waitpid(captured, &status, 0) < 0 && errno == EINTR) {
+        }
+    }
+    require(stable && captured > 0, "reap hooks must observe one stable child pid");
+    require(elapsed <= 8000, "bounded reap must return within 8 s");
+    require(!result.childReaped && result.childRunning,
+            "an unreapable child must be reported as unreaped, not reaped");
+    require(result.cleanupError.find("not reaped within 5000 ms") !=
+                std::string::npos,
+            "bounded-reap diagnostic must name the 5000 ms limit");
+    require(result.timedOut && result.exitStatus == 143,
+            "reap failure must not hide the timeout contract");
+    int status = 0;
+    require(::waitpid(captured, &status, WNOHANG) == -1 && errno == ECHILD,
+            "captured child must be fully reaped by the test");
+    require(::kill(captured, 0) != 0 && errno == ESRCH,
+            "captured child must not remain");
+}
+
+void testMonitoredSigkillFallback() {
+    auto& hooks = ace::internal::campaignSyscallHooks();
+    const auto savedKill = hooks.kill;
+    int sawTerm = 0;
+    int sawKill = 0;
+    bool termStillAlive = false;
+    bool termChecked = false;
+    hooks.kill = [&](pid_t pid, int signal) {
+        const int result = ::kill(pid, signal);
+        if (result != 0) return result;
+        if (signal == SIGTERM) {
+            ++sawTerm;
+            if (!termChecked) {
+                termChecked = true;
+                ::usleep(20000);
+                termStillAlive = ::kill(pid, 0) == 0;
+            }
+        } else if (signal == SIGKILL) {
+            ++sawKill;
+        }
+        return result;
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = ace::internal::runMonitoredCampaignCommand(
+        "trap '' TERM; sleep 30",
+        [](const std::string&) { return ace::internal::TelemetrySample{}; },
+        10, 1);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    hooks.kill = savedKill;
+    require(sawTerm >= 1 && sawKill >= 1,
+            "SIGTERM must be delivered before SIGKILL");
+    require(termStillAlive,
+            "a TERM-ignoring child must survive SIGTERM, proving SIGKILL was required");
+    require(elapsed >= 1000 && elapsed <= 4000,
+            "SIGKILL fallback must stay inside the normal-path bound");
+    require(result.timedOut && result.exitStatus == 143,
+            "SIGKILL fallback must keep the 143 timeout contract");
+    require(result.childReaped && !result.childRunning,
+            "SIGKILL fallback must reap the child");
+}
+
+void testReadStarvation() {
+    auto& hooks = ace::internal::campaignSyscallHooks();
+    const auto savedRead = hooks.read;
+    hooks.read = [](int, void* buffer, std::size_t size) {
+        std::memset(buffer, 'x', size);
+        ::usleep(1000);
+        return static_cast<ssize_t>(size);
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = ace::internal::runMonitoredCampaignCommand(
+        "sleep 30",
+        [](const std::string&) { return ace::internal::TelemetrySample{}; },
+        10, 1);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    hooks.read = savedRead;
+    require(elapsed <= 5000,
+            "a never-idle pipe must not starve the deadline check");
+    require(result.timedOut && result.exitStatus == 143,
+            "read starvation must still time out with status 143");
+    require(result.childReaped, "read starvation must still reap the child");
+    require(!result.output.empty(),
+            "bytes read before the per-iteration cap must be retained");
+    require(result.output.size() <= ace::internal::kCampaignMaxOutputBytes + 512,
+            "read starvation must not exceed the output cap");
+}
+
+void testOutputCapAndTruncation() {
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = ace::internal::runMonitoredCampaignCommand(
+        "dd if=/dev/zero bs=1048576 count=20 2>/dev/null; sleep 30",
+        [](const std::string&) { return ace::internal::TelemetrySample{}; },
+        10, 2);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    require(elapsed <= 8000, "output flood must still observe the deadline");
+    require(result.timedOut && result.exitStatus == 143,
+            "output flood must keep the timeout contract");
+    require(result.childReaped, "output flood child must be reaped");
+    require(result.output.size() <= ace::internal::kCampaignMaxOutputBytes + 512,
+            "retained child output must be capped at 16 MiB");
+    require(result.output.find("[OUTPUT TRUNCATED after 16777216 bytes]") !=
+                std::string::npos,
+            "truncated output must carry a visible marker");
+    require(result.output.find("WALL-CLOCK TIMEOUT after 2 s") !=
+                std::string::npos,
+            "the timeout diagnostic must survive output truncation");
+}
+
+void testTimeoutHelp(const std::string& campaignExe) {
+    const auto result = ace::internal::runCampaignCommand(
+        ace::internal::shellQuote(campaignExe) + " --help");
+    require(result.exitStatus == 0, "--help must exit zero");
+    require(result.output.find("--timeout-sec") != std::string::npos,
+            "--help must document --timeout-sec");
+    require(result.output.find("default 300") != std::string::npos,
+            "--help must document the default timeout");
+}
+
+void testCampaignCliRejection(const std::string& campaignExe) {
+    const fs::path base = makeTempDir("ace-campaign-cli-reject");
+    const fs::path out = base / "results";
+    for (const std::string value : {"0", "-1", "abc"}) {
+        const auto result = ace::internal::runCampaignCommand(
+            campaignCommand(campaignExe, "/bin/true", out.string(),
+                            "--timeout-sec " + value) + " 2>&1");
+        require(result.exitStatus != 0,
+                "--timeout-sec " + value + " must be rejected");
+        require(result.output.find("Invalid value for --timeout-sec") !=
+                    std::string::npos,
+                "--timeout-sec " + value + " must name the rejected option");
+        require(!fs::exists(out),
+                "--timeout-sec " + value + " must fail before creating evidence");
+    }
+}
+
+void testInternalTimeoutValidation() {
+    auto& hooks = ace::internal::campaignSyscallHooks();
+    const auto savedPipe = hooks.pipe;
+    int pipeCalls = 0;
+    hooks.pipe = [&](int*) {
+        ++pipeCalls;
+        errno = EMFILE;
+        return -1;
+    };
+    int rejected = 0;
+    const auto expectInvalid = [&](const int sampleInterval,
+                                   const int timeoutSeconds) {
+        try {
+            ace::internal::runMonitoredCampaignCommand(
+                "true",
+                [](const std::string&) {
+                    return ace::internal::TelemetrySample{};
+                },
+                sampleInterval, timeoutSeconds);
+        } catch (const std::invalid_argument&) {
+            ++rejected;
+        }
+    };
+    expectInvalid(10, 0);
+    expectInvalid(10, -1);
+    expectInvalid(0, 10);
+    expectInvalid(-5, 10);
+    hooks.pipe = savedPipe;
+    require(rejected == 4,
+            "non-positive timeout and sample interval must be rejected");
+    require(pipeCalls == 0,
+            "argument validation must run before pipe/fork side effects");
+}
+
+void testFcntlNonBlockingFailure() {
+    auto& hooks = ace::internal::campaignSyscallHooks();
+    const auto savedFcntl = hooks.fcntl;
+    const auto savedRead = hooks.read;
+    for (const bool failGetFlags : {true, false}) {
+        int readCalls = 0;
+        bool injected = false;
+        hooks.fcntl = [&, failGetFlags](int descriptor, int command, int argument) {
+            if (failGetFlags && command == F_GETFL) {
+                injected = true;
+                errno = EIO;
+                return -1;
+            }
+            if (!failGetFlags && command == F_SETFL) {
+                injected = true;
+                errno = EPERM;
+                return -1;
+            }
+            return ::fcntl(descriptor, command, argument);
+        };
+        hooks.read = [&](int, void*, std::size_t) {
+            ++readCalls;
+            errno = EAGAIN;
+            return static_cast<ssize_t>(-1);
+        };
+        bool threw = false;
+        try {
+            ace::internal::runMonitoredCampaignCommand(
+                "sleep 30",
+                [](const std::string&) {
+                    return ace::internal::TelemetrySample{};
+                }, 10, 5);
+        } catch (const ace::internal::MonitoredCommandException& error) {
+            threw = true;
+            require(error.cleanupError().find("non-blocking") !=
+                        std::string::npos,
+                    "fcntl failure must be reported as cleanup diagnostics");
+            require(error.partial().childReaped && !error.partial().childRunning,
+                    "fcntl failure must terminate and reap the child");
+            require(error.partial().output.empty(),
+                    "fcntl failure must not retain unread output");
+            bool original = false;
+            try { error.rethrowOriginal(); }
+            catch (const std::runtime_error& cause) {
+                original = std::string(cause.what()).find("non-blocking") !=
+                    std::string::npos;
+            }
+            require(original, "fcntl failure must remain the primary error");
+        }
+        require(threw, "fcntl failure must abort monitoring");
+        require(injected, "the requested fcntl call must be injected");
+        require(readCalls == 0,
+                "fcntl failure must not fall through to a blocking read");
+    }
+    hooks.fcntl = savedFcntl;
+    hooks.read = savedRead;
+}
+
 void testWaitSignalAndGroupSetupErrors() {
     auto& hooks = ace::internal::campaignSyscallHooks();
     const auto savedWait = hooks.waitpid;
@@ -1320,11 +1725,14 @@ void testWaitSignalAndGroupSetupErrors() {
     }
     {
         bool injectedWait = false;
-        bool failOnce = false;
+        int waitCalls = 0;
         bool callbackReached = false;
         hooks.waitpid = [&](pid_t pid, int* status, int options) {
-            if (!failOnce) {
-                failOnce = true; injectedWait = true; errno = EIO; return static_cast<pid_t>(-1);
+            // The monitor polls waitpid before the thermal callback, so inject
+            // the transient error on the second poll: after the child started
+            // and after the first callback ran.
+            if (++waitCalls == 2) {
+                injectedWait = true; errno = EIO; return static_cast<pid_t>(-1);
             }
             return ::waitpid(pid, status, options);
         };
@@ -1415,6 +1823,274 @@ void testParentSignalKillsDescendant(const int signal, const std::string& label)
         ::usleep(10000);
     }
     require(gone, "parent " + label + " must terminate process-group descendants");
+}
+
+void testCampaignTimeoutEvidence(const std::string& campaignExe) {
+    const fs::path base = makeTempDir("ace-campaign-timeout");
+    createRequiredSensors(base / "sys");
+    const fs::path fake = writeFakeBench(base, "timeout.sh", "sleep 30\n");
+    const fs::path out = base / "results";
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = ace::internal::runCampaignCommand(campaignCommand(
+        campaignExe, fake.string(), out.string(),
+        "--shapes 64 --runs 1 --warmup 1 --iterations 1 --sample-ms 10 "
+        "--max-attempts 1 --cooldown-sec 0 --timeout-sec 1 --sysfs-root " +
+            ace::internal::shellQuote((base / "sys").string())) + " 2>&1");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    require(result.exitStatus != 0, "a timed-out campaign must exit non-zero");
+    require(elapsed <= 15000, "a 1 s timeout must finish well under 15 s");
+    require(result.output.find("TIMEOUT:") != std::string::npos,
+            "the campaign console must report the timeout");
+
+    const auto rows = splitLines(readFile(out / "campaign-summary.csv"));
+    require(rows.size() == 2U, "timeout must retain exactly one attempt row");
+    const auto header = splitCsv(rows[0]);
+    const auto row = splitCsv(rows[1]);
+    require(row[csvColumn(header, "exit_status")] == "143",
+            "timeout must be recorded with exit status 143");
+    require(row[csvColumn(header, "valid")] == "0",
+            "timeout must be recorded as invalid");
+    require(row[csvColumn(header, "retry_reason")].find("wall-clock timeout") !=
+                std::string::npos,
+            "timeout reason must be recorded in retry_reason");
+    const std::string raw = readFile(
+        out / "raw/64-run01-matmul-register2x16-attempt1.log");
+    require(raw.find("WALL-CLOCK TIMEOUT") != std::string::npos,
+            "raw log must retain the timeout marker");
+}
+
+void testCampaignCooldownInterrupt(const std::string& campaignExe) {
+    const fs::path base = makeTempDir("ace-campaign-cooldown-interrupt");
+    createRequiredSensors(base / "sys");
+    const fs::path log = base / "attempts.log";
+    const std::string body =
+        "if [ \"$1\" = matmul-register2x16 ]; then\n"
+        "  cv=6.00; noise=' NOISE=HIGH'; median=100.00\n"
+        "else cv=0.00; noise=''; median=200.00; fi\n"
+        "echo \"$1\" >> " + ace::internal::shellQuote(log.string()) + "\n"
+        "cat <<EOF\n"
+        "ACE P8 kernel benchmark: $1\n"
+        "Build mode: Production\n"
+        "Build type: Release\n"
+        "Commit: " + kBuildCommit + "\n"
+        "Device: Turnip Adreno (TM) 618\n"
+        "Vendor ID: 0x5143\n"
+        "Device ID: 0x06010800\n"
+        "Device type: Integrated GPU\n"
+        "GPU command interval [us] avg=$median median=$median min=90.00 max=110.00 "
+        "sd=1.00 cv=$cv% cv_full=$cv% p95=110.00 iqr=2.00$noise\n"
+        "EOF\n";
+    const fs::path fake = writeFakeBench(base, "noisy.sh", body);
+    const fs::path out = base / "results";
+    const std::string command = campaignCommand(
+        campaignExe, fake.string(), out.string(),
+        "--shapes 64 --runs 1 --warmup 1 --iterations 2 --sample-ms 5 "
+        "--max-attempts 3 --cooldown-sec 30 --timeout-sec 5 --sysfs-root " +
+            ace::internal::shellQuote((base / "sys").string()));
+    int outputPipe[2];
+    require(::pipe(outputPipe) == 0, "cooldown test pipe must open");
+    const pid_t pid = ::fork();
+    require(pid >= 0, "cooldown test fork must succeed");
+    if (pid == 0) {
+        ::close(outputPipe[0]);
+        ::dup2(outputPipe[1], STDOUT_FILENO);
+        ::dup2(outputPipe[1], STDERR_FILENO);
+        ::close(outputPipe[1]);
+        ::execl("/bin/sh", "sh", "-c", ("exec " + command).c_str(),
+                static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    ::close(outputPipe[1]);
+    std::string transcript;
+    bool markerSeen = false;
+    const auto markerDeadline = std::chrono::steady_clock::now() +
+        std::chrono::seconds(20);
+    while (std::chrono::steady_clock::now() < markerDeadline) {
+        pollfd ready{outputPipe[0], POLLIN, 0};
+        if (::poll(&ready, 1, 100) > 0) {
+            char buffer[4096];
+            const ssize_t count = ::read(outputPipe[0], buffer, sizeof(buffer));
+            if (count > 0) transcript.append(buffer, static_cast<std::size_t>(count));
+            else if (count == 0) break;
+        }
+        if (transcript.find("cooling 30 s before attempt 2") != std::string::npos) {
+            markerSeen = true;
+            break;
+        }
+    }
+    bool cooldownRow = false;
+    const auto telemetryDeadline = std::chrono::steady_clock::now() +
+        std::chrono::seconds(5);
+    while (markerSeen && std::chrono::steady_clock::now() < telemetryDeadline) {
+        std::ifstream telemetry(out / "telemetry.csv");
+        std::string text((std::istreambuf_iterator<char>(telemetry)),
+                         std::istreambuf_iterator<char>());
+        if (text.find(",cooldown,") != std::string::npos) {
+            cooldownRow = true;
+            break;
+        }
+        ::usleep(50000);
+    }
+    const auto interruptedAt = std::chrono::steady_clock::now();
+    const bool observable = markerSeen && cooldownRow;
+    // Always terminate the child, even when the observation failed, so a
+    // failed assertion cannot leave a 30 s campaign running.
+    ::kill(pid, SIGINT);
+    int status = 0;
+    bool exited = false;
+    while (std::chrono::steady_clock::now() - interruptedAt <
+           std::chrono::seconds(5)) {
+        const pid_t waited = ::waitpid(pid, &status, WNOHANG);
+        if (waited == pid) {
+            exited = true;
+            break;
+        }
+        if (waited == -1 && errno == ECHILD) {
+            exited = true;
+            break;
+        }
+        ::usleep(20000);
+    }
+    const auto stopElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - interruptedAt).count();
+    if (!exited) {
+        ::kill(pid, SIGKILL);
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
+    }
+    char buffer[4096];
+    for (;;) {
+        pollfd ready{outputPipe[0], POLLIN, 0};
+        if (::poll(&ready, 1, 0) <= 0) break;
+        const ssize_t count = ::read(outputPipe[0], buffer, sizeof(buffer));
+        if (count <= 0) break;
+        transcript.append(buffer, static_cast<std::size_t>(count));
+    }
+    ::close(outputPipe[0]);
+    require(observable,
+            "cooldown must be observable before the interrupt is sent");
+    require(exited, "interrupted cooldown must stop the campaign process");
+    require(stopElapsed <= 5000,
+            "interrupted cooldown must stop within 5 s, not the full 30 s");
+    require(WIFEXITED(status) && WEXITSTATUS(status) == 1,
+            "interrupted cooldown must exit with status 1");
+
+    const auto attempts = splitLines(readFile(log));
+    require(attempts.size() == 1U &&
+                attempts[0] == "matmul-register2x16",
+            "interrupted cooldown must not start attempt 2");
+    require(!fs::exists(out / "raw/64-run01-matmul-register2x16-attempt2.log"),
+            "no second attempt raw log may exist");
+    const auto rows = splitLines(readFile(out / "campaign-summary.csv"));
+    require(rows.size() == 2U, "interrupted cooldown must retain the attempt row");
+    const auto header = splitCsv(rows[0]);
+    const auto row = splitCsv(rows[1]);
+    require(row[csvColumn(header, "attempt")] == "1",
+            "retained row must be the first attempt");
+    require(row[csvColumn(header, "exit_status")] == "0",
+            "the benchmark itself completed before the cooldown");
+    require(row[csvColumn(header, "valid")] == "0",
+            "a noisy interrupted attempt must remain invalid");
+    require(row[csvColumn(header, "retry_reason")].find(
+                "interrupted during cooldown") != std::string::npos,
+            "interrupt reason must survive the retry-reason ordering fix");
+    require(readFile(out / "raw/64-run01-matmul-register2x16-attempt1.log")
+                .find("ATTEMPT STATUS: interrupted during cooldown") !=
+                std::string::npos,
+            "raw attempt log must retain the interrupt diagnostic");
+}
+
+void testCampaignSigkillTimeoutEvidence(const std::string& campaignExe) {
+    const fs::path base = makeTempDir("ace-campaign-sigkill");
+    createRequiredSensors(base / "sys");
+    const fs::path fake = writeFakeBench(
+        base, "ignore-term.sh", "trap '' TERM\nsleep 30\n");
+    const fs::path out = base / "results";
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = ace::internal::runCampaignCommand(campaignCommand(
+        campaignExe, fake.string(), out.string(),
+        "--shapes 64 --runs 1 --warmup 1 --iterations 1 --sample-ms 10 "
+        "--max-attempts 1 --cooldown-sec 0 --timeout-sec 1 --sysfs-root " +
+            ace::internal::shellQuote((base / "sys").string())) + " 2>&1");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    require(result.exitStatus != 0, "SIGKILL fallback must fail the campaign");
+    require(elapsed <= 10000, "SIGKILL fallback must stay bounded");
+    const auto rows = splitLines(readFile(out / "campaign-summary.csv"));
+    require(rows.size() == 2U, "SIGKILL fallback must retain one row");
+    const auto header = splitCsv(rows[0]);
+    const auto row = splitCsv(rows[1]);
+    require(row[csvColumn(header, "exit_status")] == "143",
+            "SIGKILL fallback must keep the 143 timeout status");
+    require(row[csvColumn(header, "retry_reason")].find("wall-clock timeout") !=
+                std::string::npos,
+            "SIGKILL fallback must retain the timeout reason");
+    require(readFile(out / "raw/64-run01-matmul-register2x16-attempt1.log")
+                .find("WALL-CLOCK TIMEOUT") != std::string::npos,
+            "SIGKILL fallback raw log must retain the timeout marker");
+}
+
+void testCampaignTimeoutCleanupError(const std::string& campaignExe) {
+    const fs::path base = makeTempDir("ace-campaign-timeout-cleanup");
+    createRequiredSensors(base / "sys");
+    const fs::path pidFile = base / "descendant.pid";
+    const fs::path readyFile = base / "ready";
+    const fs::path fake = writeFakeBench(
+        base, "timeout-descendant.sh",
+        "setsid sh -c 'sleep 300' &\n"
+        "echo $! > " + ace::internal::shellQuote(pidFile.string()) + "\n"
+        "echo ready > " + ace::internal::shellQuote(readyFile.string()) + "\n"
+        "sleep 30\n");
+    DescendantGuard guard(pidFile);
+    const fs::path out = base / "results";
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = ace::internal::runCampaignCommand(campaignCommand(
+        campaignExe, fake.string(), out.string(),
+        "--shapes 64 --runs 1 --warmup 1 --iterations 1 --sample-ms 10 "
+        "--max-attempts 1 --cooldown-sec 0 --timeout-sec 1 --sysfs-root " +
+            ace::internal::shellQuote((base / "sys").string())) + " 2>&1");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    require(result.exitStatus != 0,
+            "a timed-out campaign with a cleanup failure must fail");
+    require(elapsed <= 15000,
+            "timeout plus descendant drain must stay bounded");
+    require(fs::exists(readyFile), "cleanup-error fixture must start");
+    require(result.output.find("TIMEOUT:") != std::string::npos,
+            "the console must still report the timeout");
+    require(result.output.find("Cleanup error:") != std::string::npos,
+            "the console must report the cleanup failure separately");
+    require(result.output.find("output pipe") != std::string::npos,
+            "the cleanup diagnostic must name the held output pipe");
+
+    const auto rows = splitLines(readFile(out / "campaign-summary.csv"));
+    require(rows.size() == 2U, "timeout must retain exactly one attempt row");
+    const auto header = splitCsv(rows[0]);
+    const auto row = splitCsv(rows[1]);
+    require(row[csvColumn(header, "exit_status")] == "143",
+            "cleanup failure must not overwrite the timeout exit status");
+    require(row[csvColumn(header, "valid")] == "0",
+            "timeout must be recorded as invalid");
+    require(row[csvColumn(header, "retry_reason")].find("wall-clock timeout") !=
+                std::string::npos,
+            "the retry reason must stay the timeout reason");
+    require(row[csvColumn(header, "retry_reason")].find("output pipe") ==
+                std::string::npos,
+            "the cleanup diagnostic must not leak into the retry reason");
+
+    const std::string raw = readFile(
+        out / "raw/64-run01-matmul-register2x16-attempt1.log");
+    require(raw.find("WALL-CLOCK TIMEOUT") != std::string::npos,
+            "raw log must retain the timeout marker");
+    require(raw.find("CLEANUP ERROR:") != std::string::npos &&
+                raw.find("output pipe") != std::string::npos,
+            "raw log must retain the cleanup diagnostic separately");
+
+    const pid_t descendant = readPidFile(pidFile);
+    require(descendant > 0, "descendant pid must be recorded");
+    require(guard.terminate(), "descendant must be terminated after the test");
+    require(pidTerminated(descendant), "no descendant may leak after the test");
 }
 
 void testCampaignAppendFailurePreservesPartial(const std::string& campaignExe) {
@@ -1724,6 +2400,24 @@ int main(int argc, char** argv) {
         std::cout << "BUG-08/09 always-run regression checks passed.\n";
         testCampaignBuildIdentity(argv[2]);
         testCallbackExceptionCleanup();
+        testTimeoutHelp(argv[2]);
+        std::cout << "T4a --timeout-sec help/default passed.\n";
+        testInternalTimeoutValidation();
+        std::cout << "T4c internal argument validation passed.\n";
+        testFcntlNonBlockingFailure();
+        std::cout << "BUG-07 fcntl non-blocking failure passed.\n";
+        testMonitoredTimeout();
+        std::cout << "T1 basic timeout passed.\n";
+        testMonitoredDescendantDrain();
+        std::cout << "T2 descendant-held pipe passed.\n";
+        testMonitoredReapBounded();
+        std::cout << "T3 exact-PID bounded reap passed.\n";
+        testMonitoredSigkillFallback();
+        std::cout << "T8a SIGKILL fallback passed.\n";
+        testReadStarvation();
+        std::cout << "T9 read starvation passed.\n";
+        testOutputCapAndTruncation();
+        std::cout << "T10 output cap/truncation passed.\n";
         testWaitSignalAndGroupSetupErrors();
         testParentSignalKillsDescendant(SIGTERM, "SIGTERM");
         testParentSignalKillsDescendant(SIGINT, "SIGINT");
@@ -1735,10 +2429,21 @@ int main(int argc, char** argv) {
             return 0;
         }
         testCampaignEndToEnd(argv[1]);
+        std::cout << "T6 default-timeout regression passed.\n";
+        testCampaignTimeoutEvidence(argv[1]);
+        std::cout << "T5 timeout evidence passed.\n";
+        testCampaignSigkillTimeoutEvidence(argv[1]);
+        std::cout << "T8b SIGKILL timeout evidence passed.\n";
+        testCampaignTimeoutCleanupError(argv[1]);
+        std::cout << "BUG-07 timeout cleanup diagnostic passed.\n";
+        testCampaignCliRejection(argv[1]);
+        std::cout << "T4b CLI rejection passed.\n";
         testCampaignNoiseThreshold(argv[1], "exact", 5.0, "OK", "1");
         testCampaignNoiseThreshold(argv[1], "above", 6.0, "HIGH", "0");
         testCampaignRetry(argv[1], false);
         testCampaignRetry(argv[1], true);
+        testCampaignCooldownInterrupt(argv[1]);
+        std::cout << "T7 cooldown interrupt passed.\n";
         testThermalAbortDuringCooldown(argv[1]);
         testCampaignStopsOnFailure(argv[1]);
         testTelemetryReaderAndThermalAbort(argv[1]);
